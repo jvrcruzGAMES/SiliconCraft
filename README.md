@@ -1,8 +1,8 @@
 # SiliconCraft
 
-[Versioned documentation website](http://sc.jvrcruz.games/) · [Website build and release instructions](website/README.md)
+[Versioned documentation website](http://sc.jvrcruz.games/) · [Website build and release instructions](docs/README.md)
 
-[Documentation chapters](docs/README.md): [Getting Started](docs/getting-started/README.md) · [Assembly](docs/assembly/README.md) · [N2](docs/n-language/n2/README.md)
+[Documentation chapters](docs/versions/0.2.0/docs/README.md): [Getting Started](docs/versions/0.2.0/docs/getting-started/README.md) · [Assembly](docs/versions/0.2.0/docs/assembly/README.md) · [N2](docs/versions/0.2.0/docs/n-language/n2/README.md)
 
 [![Minecraft Version](https://img.shields.io/badge/Minecraft-1.21.1-brightgreen.svg)](https://neoforged.net/)
 [![Mod Loader](https://img.shields.io/badge/Loader-NeoForge-orange.svg)](https://neoforged.net/)
@@ -42,13 +42,20 @@ Design your own silicon chips and GPUs from silicon powder, assemble modular per
 ---
 
 ### 💾 Memory Forge, Project Manager & External Compiler (`scc`)
-- **External N2 Compiler (`compiler/`)**: Compile `.n2` and `.asm`/`.s` projects offline into portable `.sc` packages with CLI, **Make**, and **CMake** support ([compiler docs](docs/n-language/n2/compiler.md)). Note that legacy N1 (`.n`) is discontinued as of 0.2.0.
-- **Project Manager**: Upload `.sc` packages (with automatic compression and chunked upload for large projects), rename, or remove programs from your world library.
+- **External N2 Compiler (`compiler/`)**: Compile `.n2` and `.asm`/`.s` projects offline into portable `.sc` packages (`SCPK` v3 with optional **`romfs`** asset bundling for PNG/BMP/JPG/GIF/`SCSP` sprites and `.obj` 3D models) with CLI, **Make**, and **CMake** support ([compiler docs](docs/versions/0.2.0/docs/n-language/n2/compiler.md), [Game Engine guide](docs/versions/0.2.0/docs/n-language/n2/games.md)). Note that legacy N1 (`.n`) is discontinued as of 0.2.0.
+- **Project Manager**: Upload `.sc` packages (with automatic compression and chunked upload for large projects and bundled `romfs` assets), rename, or remove programs from your world library.
 - **Memory Forge**: Construct high-capacity RAM sticks (2,048 KB each) and solid-state drives (Flash drives and high-throughput NVMe SSDs).
 - **Programmer**:
   - Browse, inspect, and burn imported `.sc` software onto removable ROM chips and storage drives.
   - Tooltips clearly show the program's name, architecture, and required CPU instructions.
   - Hold **SHIFT** to view the full, detailed opcode breakdown.
+
+---
+
+### 🎮 `<Game>` 2D & 3D Game Engine
+- **Kaboom.js-Style 2D Engine (`k2d_*`)**: Entities, tags, AABB collisions, gravity, bounce/drag physics, layered sprites, and 2D camera follow/shake/zoom.
+- **Three.js-Style 3D Engine (`g3d_*`)**: Perspective camera, ambient/directional lighting, primitive meshes, Wavefront `.obj` model loading from `romfs`, and Z-buffered triangle rasterization.
+- **Embedded Read-Only Filesystem (`romfs`)**: Pack spritesheets, `.obj` models, and data files inside `.sc` packages (`RFS*` opcodes) with full support across ROM boots and `SEXEC` drive chainloads. See the [Game Engine guide](docs/versions/0.2.0/docs/n-language/n2/games.md).
 
 ---
 
@@ -87,7 +94,7 @@ SiliconCraft works completely out-of-the-box as a standalone mod, but seamlessly
 | Mod | Platform | Type | What It Unlocks |
 |---|---|---|---|
 | **[Controlify](https://www.curseforge.com/minecraft/mc-mods/controlify)** | CurseForge / Modrinth | Client | **External Controller Support**: Enables physical gamepad input. Connect Xbox, PlayStation, Switch Pro, Steam Deck, or generic USB/Bluetooth controllers to play computer games directly on the screen. (Disabled if Controlify is not present). |
-| **[Jade](https://www.curseforge.com/minecraft/mc-mods/jade)** | CurseForge / Modrinth | Client & Server | **In-World HUD Tooltips**: Look at any Personal Computer, Computer Case, Speaker, or Machine to see CPU state (`[RUNNING]`, `[OFF]`, `[ERROR]`), SoC opcode count, GPU VRAM/handler, installed RAM, storage capacity, cycle count, and active error messages. |
+| **[Jade](https://www.curseforge.com/minecraft/mc-mods/jade)** | CurseForge / Modrinth | Client & Server | **In-World HUD Tooltips**: Look at any Personal Computer, Computer Case, Speaker, or Machine to see CPU state (`[RUNNING]`, `[OFF]`, `[ERROR]`), SoC opcode count, GPU VRAM/handler, installed RAM, storage capacity, display mode, and active error messages. |
 | **[JEI (Just Enough Items)](https://www.curseforge.com/minecraft/mc-mods/jei)** | CurseForge / Modrinth | Client & Server | Recipe categories for Chip Forge, GPU Assembler, Memory Forge, SoC Manufacturer, and Computer Assembly. |
 | **Create** | Modrinth | Client & Server | Digital Redstone Link for named wireless redstone channels. |
 | **Create: Aeronautics + Sable** | Modrinth | Client & Server | Airship Sensor for position, orientation, pressure, and velocity readings. |
@@ -96,7 +103,7 @@ SiliconCraft works completely out-of-the-box as a standalone mod, but seamlessly
 | **Curios** | Modrinth / CurseForge | Client & Server | Inventory Manager access to accessory slots and item transfers. |
 | **Nature's Compass / Explorer's Compass** | Modrinth / CurseForge | Client & Server | Digital compass peripherals for biome and structure searches, respectively. |
 
-Sable Companion is included inside the mod JAR; it does not need a separate installation. Without Mekanism, the Gas Detector remains craftable but cannot handle chemicals, and radiation readings return empty text. Environment Detector world coordinates work with or without Sable. See the [peripheral reference](docs/assembly/peripherals.md) for details.
+Sable Companion is included inside the mod JAR; it does not need a separate installation. Without Mekanism, the Gas Detector remains craftable but cannot handle chemicals, and radiation readings return empty text. Environment Detector world coordinates work with or without Sable. See the [peripheral reference](docs/versions/0.2.0/docs/assembly/peripherals.md) for details.
 
 ---
 
@@ -106,7 +113,7 @@ Sable Companion is included inside the mod JAR; it does not need a separate inst
 1. Choose your instructions in the **Architecture Writer** (`Mode: CPU`) and create a **CPU Architecture Writeup** (optionally switch to `Mode: GPU` for a **GPU Architecture Writeup**).
 2. Forge a chip using the CPU writeup, **Silicon Powder**, and **Redstone Dust** in the **Chip Forge** (and optionally build a GPU in the **GPU Assembler**).
 3. Compile your N2 or Assembly project into a `.sc` package with **`scc`**, upload it via the **Project Manager**, and write it to a ROM chip using the **Programmer**.
-4. Combine the chip and programmed ROM (plus optional GPU, RAM, and Storage) with the required materials in the **SoC Manufacturer**. See the [getting started guide](docs/getting-started/README.md) for the full workflow.
+4. Combine the chip and programmed ROM (plus optional GPU, RAM, and Storage) with the required materials in the **SoC Manufacturer**. See the [getting started guide](docs/versions/0.2.0/docs/getting-started/README.md) for the full workflow.
 
 ### 2. Assemble Your Computer
 1. Place a **Computer Case** on the ground.
@@ -148,14 +155,14 @@ SiliconCraft computers and machines can be assembled into Sable sub-levels with 
 
 ## N2 networking
 
-N2 supports HTTP request and routing helpers, HTTP/3, WebSocket and secure WebSocket, and raw TCP and UDP sockets. The Minecraft server runs connections and controls whether guest programs can open listening ports. [Network guide](docs/n-language/n2/network.md)
+N2 supports HTTP request and routing helpers, HTTP/3, WebSocket and secure WebSocket, and raw TCP and UDP sockets. The Minecraft server runs connections and controls whether guest programs can open listening ports. [Network guide](docs/versions/0.2.0/docs/n-language/n2/network.md)
 
 ## Peripherals
 
-Connect built-in peripherals to computers directly or through Serial Cables and Serial Expansions. Programs use the same peripheral instructions from Assembly and N2 DeviceKit. [Assembly peripherals](docs/assembly/peripherals.md) · [N2 DeviceKit](docs/n-language/n2/peripherals.md)
+Connect built-in peripherals to computers directly or through Serial Cables and Serial Expansions. Programs use the same peripheral instructions from Assembly and N2 DeviceKit. [Assembly peripherals](docs/versions/0.2.0/docs/assembly/peripherals.md) · [N2 DeviceKit](docs/versions/0.2.0/docs/n-language/n2/peripherals.md)
 
-The Environment Detector can report its center as JSON world coordinates using `PERIPHERAL_ENV_POSITION` (`0x42D`). It works without Sable and follows the structure's world position when mounted on a Sable sublevel. [Method reference](docs/assembly/peripherals.md#environment-detector)
+The Environment Detector can report its center as JSON world coordinates using `PERIPHERAL_ENV_POSITION` (`0x42D`). It works without Sable and follows the structure's world position when mounted on a Sable sublevel. [Method reference](docs/versions/0.2.0/docs/assembly/peripherals.md#environment-detector)
 
 ## Create peripherals
 
-The Airship Sensor uses Create: Aeronautics and Sable for airship telemetry. The Digital Redstone Link uses Create to control named wireless redstone channels. [Assembly setup and examples](docs/assembly/create-peripherals.md) · [N2 examples](docs/n-language/n2/create-peripherals.md)
+The Airship Sensor uses Create: Aeronautics and Sable for airship telemetry. The Digital Redstone Link uses Create to control named wireless redstone channels. [Assembly setup and examples](docs/versions/0.2.0/docs/assembly/create-peripherals.md) · [N2 examples](docs/versions/0.2.0/docs/n-language/n2/create-peripherals.md)

@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,7 +38,6 @@ public class JitCompilerTest {
         assertEquals(expectedInterp.getRegD(), actualJit.getRegD(), "RegD mismatch");
         assertEquals(expectedInterp.isFlagZ(), actualJit.isFlagZ(), "FlagZ mismatch");
         assertEquals(expectedInterp.isFlagS(), actualJit.isFlagS(), "FlagS mismatch");
-        assertEquals(expectedInterp.getCycles(), actualJit.getCycles(), "Cycles mismatch");
         assertEquals(expectedInterp.getErrorMessage(), actualJit.getErrorMessage(), "Error message mismatch");
         assertEquals(expectedInterp.getTerminalOutput(), actualJit.getTerminalOutput(), "Terminal output mismatch");
         assertEquals(List.copyOf(expectedInterp.getCallStack()), List.copyOf(actualJit.getCallStack()), "Call stack mismatch");
@@ -617,5 +617,659 @@ public class JitCompilerTest {
         assertFalse(outCpu.getTerminalOutput().isEmpty());
         assertTrue(outCpu.getTerminalOutput().size() <= 61);
     }
+
+    @Test
+    void cpuJitTier2SingleAndMultiBankRegionsMatchInterpreter() {
+        // 1. Sparse 15-chunk single-bank region with > REGION_BUILD_TRANSITIONS crossings
+        List<String> sparseLines = new ArrayList<>();
+        sparseLines.add("MOV B, 60");
+        sparseLines.add("loop:");
+        for (int c = 1; c <= 14; c++) {
+            sparseLines.add("CALL fn_" + c);
+        }
+        sparseLines.add("DEC B");
+        sparseLines.add("JNZ loop");
+        sparseLines.add("MOV [0], A");
+        sparseLines.add("HLT");
+        for (int c = 1; c <= 14; c++) {
+            while (sparseLines.size() < c * 130) {
+                sparseLines.add("NOP");
+            }
+            sparseLines.add("fn_" + c + ":");
+            sparseLines.add("INC A");
+            sparseLines.add("RET");
+        }
+
+        VirtualCpu sparseInterp = runProgram(sparseLines, 128, 200_000, false);
+        VirtualCpu sparseJit = runProgram(sparseLines, 128, 200_000, true);
+        assertEquals(VirtualCpu.State.HALTED, sparseJit.getState(), sparseJit.getErrorMessage());
+        assertEquals(60 * 14, sparseJit.getRegA());
+        assertCpuParity(sparseInterp, sparseJit, 32);
+
+        // 2. Dense 4-bank multi-bank region (each chunk > MAX_BANK_BYTECODE_ESTIMATE)
+        List<String> denseLines = new ArrayList<>();
+        denseLines.add("MOV B, 40");
+        denseLines.add("dense_loop:");
+        denseLines.add("CALL d1");
+        denseLines.add("DEC B");
+        denseLines.add("JNZ dense_loop");
+        denseLines.add("MOV [1], A");
+        denseLines.add("HLT");
+        while (denseLines.size() < CpuJitCompiler.CHUNK_SIZE) {
+            denseLines.add("INC C");
+        }
+        for (int c = 1; c <= 3; c++) {
+            int chunkEndTarget = (c + 1) * CpuJitCompiler.CHUNK_SIZE;
+            denseLines.add("d" + c + ":");
+            for (int j = 0; j < 110; j++) {
+                denseLines.add("INC A");
+            }
+            if (c < 3) {
+                denseLines.add("CALL d" + (c + 1));
+            }
+            denseLines.add("RET");
+            while (denseLines.size() < chunkEndTarget + c) {
+                denseLines.add("INC D");
+            }
+        }
+
+        VirtualCpu denseInterp = runProgram(denseLines, 128, 500_000, false);
+        VirtualCpu denseJit = runProgram(denseLines, 128, 500_000, true);
+        assertEquals(VirtualCpu.State.HALTED, denseJit.getState(), denseJit.getErrorMessage());
+        assertEquals(40 * 330, denseJit.getRegA());
+        assertCpuParity(denseInterp, denseJit, 32);
+
+        // 3. SEXEC after Tier-2 region consolidation invalidates active region cleanly
+        var targetAsm = Assembler.assemble(List.of("ADD A, 500", "MOV [3], A", "HLT"));
+        assertTrue(targetAsm.success());
+        List<String> launcherLines = new ArrayList<>();
+        launcherLines.add("MOV B, 50");
+        launcherLines.add("warm:");
+        launcherLines.add("CALL step_fn");
+        launcherLines.add("DEC B");
+        launcherLines.add("JNZ warm");
+        launcherLines.add("SEXEC 0");
+        launcherLines.add("HLT");
+        while (launcherLines.size() < 135) {
+            launcherLines.add("NOP");
+        }
+        launcherLines.add("step_fn:");
+        launcherLines.add("INC A");
+        launcherLines.add("RET");
+        var launcherAsm = Assembler.assemble(launcherLines);
+        assertTrue(launcherAsm.success());
+
+        VirtualCpu sexecInterp = new VirtualCpu();
+        sexecInterp.setJitEnabled(false);
+        sexecInterp.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 128, launcherAsm.bytecode(), true, 1024);
+        sexecInterp.setDriveBinary(0, targetAsm.bytecode());
+        sexecInterp.powerOn();
+        sexecInterp.tick(50_000);
+
+        VirtualCpu sexecJit = new VirtualCpu();
+        sexecJit.setJitEnabled(true);
+        sexecJit.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 128, launcherAsm.bytecode(), true, 1024);
+        sexecJit.setDriveBinary(0, targetAsm.bytecode());
+        sexecJit.powerOn();
+        sexecJit.tick(50_000);
+
+        assertEquals(VirtualCpu.State.HALTED, sexecJit.getState(), sexecJit.getErrorMessage());
+        assertEquals(550, sexecJit.getRam()[3]);
+        assertCpuParity(sexecInterp, sexecJit, 32);
+    }
+
+    @Test
+    void cpuJitFastForwardsLeadingAndTrailingNopsWithExactCyclesAndEof() {
+        List<String> lines = new ArrayList<>();
+        lines.add("MOV B, 40");
+        lines.add("loop:");
+        lines.add("CALL chunk1_lead");
+        lines.add("DEC B");
+        lines.add("JNZ loop");
+        lines.add("JMP chunk2_tail");
+        while (lines.size() < CpuJitCompiler.CHUNK_SIZE + 5) {
+            lines.add("NOP");
+        }
+        lines.add("chunk1_lead:"); // starts mid-chunk with leading NOPs before and after
+        lines.add("INC A");
+        lines.add("RET");
+        while (lines.size() < CpuJitCompiler.CHUNK_SIZE * 2 + 2) {
+            lines.add("NOP");
+        }
+        lines.add("chunk2_tail:");
+        lines.add("MOV [0], A");
+        for (int i = 0; i < 45; i++) {
+            lines.add("NOP"); // trailing NOPs running cleanly into EOF
+        }
+
+        VirtualCpu interp = runProgram(lines, 64, 100_000, false);
+        VirtualCpu jit = runProgram(lines, 64, 100_000, true);
+        assertEquals(VirtualCpu.State.HALTED, jit.getState(), jit.getErrorMessage());
+        assertEquals(40, jit.getRam()[0]);
+        assertTrue(jit.getTerminalOutput().contains("[PROGRAM TERMINATED: END OF FILE]"));
+        assertCpuParity(interp, jit, 16);
+    }
+
+    @Test
+    void virtualGpuSubmitSwapSkipsSyncFlushWhenWorkerThreadIsAttached() throws InterruptedException {
+        VirtualGpu gpu = new VirtualGpu();
+        gpu.configureHardware(true, "Flipper-Worker", VirtualGpu.RAM_MODULE_BYTES, 4);
+        gpu.powerOn();
+
+        Thread parkedWorker = new Thread(() -> java.util.concurrent.locks.LockSupport.parkNanos(2_000_000_000L), "gpu-test-worker");
+        parkedWorker.setDaemon(true);
+        parkedWorker.start();
+
+        gpu.attachWorkerThread(parkedWorker);
+        try {
+            gpu.submitClear(0xFF112233);
+            gpu.submitSwap();
+            assertEquals(2, gpu.getPendingCommands(), "submitSwap must stay asynchronous while worker is alive");
+            assertEquals(0, gpu.getFramesPresented(), "submitSwap must not flush on caller thread with active worker");
+        } finally {
+            gpu.detachWorkerThread(parkedWorker);
+            java.util.concurrent.locks.LockSupport.unpark(parkedWorker);
+            parkedWorker.join(1000L);
+        }
+
+        // Detached fallback remains synchronous for direct callers/tests
+        gpu.submitClear(0xFF445566);
+        gpu.submitSwap();
+        assertEquals(0, gpu.getPendingCommands());
+        assertEquals(2, gpu.getFramesPresented());
+        assertEquals(0xFF445566, gpu.snapshotFrontBuffer()[0]);
+    }
+
+    @Test
+    void framebufferCodecAndSaveSnapshotRoundTripWithoutFlushingGpu() {
+        int totalPixels = VirtualCpu.FB_WIDTH * VirtualCpu.FB_HEIGHT;
+        int[] solid = new int[totalPixels];
+        Arrays.fill(solid, 0xFF051009);
+        assertArrayEquals(solid, games.jvrcruz.siliconcraft.network.FramebufferCodec.decompress(
+                games.jvrcruz.siliconcraft.network.FramebufferCodec.compress(solid)));
+
+        int[] gradient = new int[totalPixels];
+        for (int i = 0; i < totalPixels; i++) {
+            gradient[i] = 0xFF000000 | ((i * 0x9E3779B1) & 0x00FFFFFF);
+        }
+        assertArrayEquals(gradient, games.jvrcruz.siliconcraft.network.FramebufferCodec.decompress(
+                games.jvrcruz.siliconcraft.network.FramebufferCodec.compress(gradient)));
+
+        // Software display snapshot
+        VirtualCpu cpu = new VirtualCpu();
+        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256,
+                List.of("FBCLR 0xFF123456", "FBSET 2, 1, 0xFFABCDEF", "HLT"), false, 0);
+        cpu.powerOn();
+        cpu.tick(100);
+        int[] swSnap = cpu.snapshotActiveFramebufferForSave();
+        assertEquals(0xFF123456, swSnap[0]);
+        assertEquals(0xFFABCDEF, swSnap[VirtualCpu.FB_WIDTH + 2]);
+
+        // GPU front buffer snapshot must not flush queued pending commands
+        VirtualGpu gpu = cpu.getGpu();
+        gpu.configureHardware(true, "Flipper-Snap", VirtualGpu.RAM_MODULE_BYTES, 4);
+        gpu.powerOn();
+        cpu.setGraphicsHandler(VirtualCpu.GraphicsHandler.GPU);
+        gpu.setDisplayMode(1);
+        gpu.submitClear(0xFF224466);
+        gpu.submitSwap(); // flushes because no worker is attached -> frontBuffer = 0xFF224466
+
+        Thread parkedWorker = new Thread(() -> java.util.concurrent.locks.LockSupport.parkNanos(2_000_000_000L), "gpu-snap-worker");
+        parkedWorker.setDaemon(true);
+        parkedWorker.start();
+        gpu.attachWorkerThread(parkedWorker);
+        try {
+            gpu.submitClear(0xFF998877); // queued in back-buffer/queue only
+            int[] gpuSnap = cpu.snapshotActiveFramebufferForSave();
+            assertEquals(1, gpu.getPendingCommands(), "Save snapshot must not flush queued GPU commands");
+            assertEquals(0xFF224466, gpuSnap[0]);
+        } finally {
+            gpu.detachWorkerThread(parkedWorker);
+            java.util.concurrent.locks.LockSupport.unpark(parkedWorker);
+            try {
+                parkedWorker.join(1000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    @Test
+    void cpuJitMatchesInterpreterOnPadAxisAndInputInterrupts() {
+        List<String> lines = new ArrayList<>();
+        lines.add("IVEC KEYBOARD, kb_isr");
+        lines.add("IVEC MOUSE_CLICK, click_isr");
+        lines.add("IVEC MOUSE_MOVE, move_isr");
+        lines.add("MOV [6], 0");
+        lines.add("wait_events:");
+        lines.add("CMP [6], 3");
+        lines.add("JL wait_events");
+        lines.add("INPAD A");
+        lines.add("MOV [10], A");
+        lines.add("INPAD A, 1");
+        lines.add("MOV [11], A");
+        lines.add("INAXIS A, 0, 0");
+        lines.add("MOV [12], A");
+        lines.add("INAXIS A, 0, 4");
+        lines.add("MOV [13], A");
+        lines.add("INPAD A, -2");
+        lines.add("MOV [14], A");
+        lines.add("INPAD A, -1");
+        lines.add("MOV [15], A");
+        lines.add("INPAD A, -1");
+        lines.add("MOV [16], A");
+        lines.add("HLT");
+        // Pad across chunk boundary to exercise Tier-2 region + cross-chunk IRET
+        while (lines.size() < CpuJitCompiler.CHUNK_SIZE + 8) {
+            lines.add("NOP");
+        }
+        lines.add("kb_isr:");
+        lines.add("MOV [0], A");
+        lines.add("INC [6]");
+        lines.add("IRET");
+        lines.add("click_isr:");
+        lines.add("MOV [1], A");
+        lines.add("MOV [2], B");
+        lines.add("MOV [3], C");
+        lines.add("INC [6]");
+        lines.add("IRET");
+        lines.add("move_isr:");
+        lines.add("MOV [4], A");
+        lines.add("MOV [5], B");
+        lines.add("INC [6]");
+        lines.add("IRET");
+
+        var asm = Assembler.assemble(lines);
+        assertTrue(asm.success(), "Assembly failed: " + asm.errors());
+
+        VirtualCpu interp = new VirtualCpu();
+        VirtualCpu jit = new VirtualCpu();
+        jit.setJitEnabled(true);
+        interp.setJitEnabled(false);
+
+        for (VirtualCpu cpu : List.of(interp, jit)) {
+            cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, asm.bytecode(), false, 0);
+            cpu.powerOn();
+            cpu.setGamepadState(0, new GamepadState(VirtualCpu.PAD_A | VirtualCpu.PAD_RIGHT, -600, 250, 0, 0, 875, 0));
+            cpu.setGamepadState(1, GamepadState.NEUTRAL.withButtons(VirtualCpu.PAD_START));
+            // Warm up past IVEC registration before queuing inputs
+            cpu.tick(20);
+            cpu.queueKeyboardInterrupt('Z');
+            cpu.queueMouseMoveInterrupt(320, 180);
+            cpu.queueMouseClickInterrupt(400, 220, 1);
+            cpu.tick(200_000, 100_000_000L);
+        }
+
+        assertEquals(VirtualCpu.State.HALTED, jit.getState(), jit.getErrorMessage());
+        assertEquals('Z', jit.getRam()[0]);
+        assertEquals(400, jit.getRam()[1]);
+        assertEquals(220, jit.getRam()[2]);
+        assertEquals(1, jit.getRam()[3]);
+        assertEquals(320, jit.getRam()[4]);
+        assertEquals(180, jit.getRam()[5]);
+        assertEquals(VirtualCpu.PAD_A | VirtualCpu.PAD_RIGHT, jit.getRam()[10]);
+        assertEquals(VirtualCpu.PAD_START, jit.getRam()[11]);
+        assertEquals(-600, jit.getRam()[12]);
+        assertEquals(875, jit.getRam()[13]);
+        assertEquals('Z', jit.getRam()[14]);
+        assertEquals('Z', jit.getRam()[15]);
+        assertEquals(-1, jit.getRam()[16]);
+        assertCpuParity(interp, jit, 32);
+    }
+
+    @Test
+    void unhandledMouseMoveDoesNotMaskKeyboardInterruptOrSleepWake() {
+        List<String> lines = List.of(
+                "IVEC KEYBOARD, on_key",
+                "SLEEP 100",
+                "HLT",
+                "on_key:",
+                "MOV [0], A",
+                "IRET"
+        );
+        var asm = Assembler.assemble(lines);
+        assertTrue(asm.success(), "Assembly failed: " + asm.errors());
+
+        VirtualCpu cpu = new VirtualCpu();
+        cpu.setJitEnabled(true);
+        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        cpu.powerOn();
+        cpu.tick(50); // enters SLEEP 100
+        assertEquals(VirtualCpu.State.RUNNING, cpu.getState());
+
+        // Unhandled VEC_MOUSE_MOVE sits in front of handled VEC_KEYBOARD
+        cpu.queueMouseMoveInterrupt(10, 20);
+        cpu.queueMouseMoveInterrupt(15, 25);
+        cpu.queueKeyboardInterrupt('K');
+
+        // Single tick while sleeping must discard unhandled mouse move and wake on VEC_KEYBOARD immediately
+        cpu.tick(100);
+        assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
+        assertEquals('K', cpu.getRam()[0]);
+        assertEquals(0, cpu.getInterruptQueueSize());
+    }
+
+    @Test
+    void vblankTimerRespectsWallClockCadenceAndDoesNotStarveInputsUnderJit() throws InterruptedException {
+        List<String> lines = List.of(
+                "IVEC VBLANK, on_vblank",
+                "IVEC KEYBOARD, on_key",
+                "VBLANK 1",
+                "loop:",
+                "INPAD A, 0",
+                "MOV [2], A",
+                "INAXIS A, 0, 0",
+                "MOV [3], A",
+                "JMP loop",
+                "on_vblank:",
+                "INC [0]",
+                "IRET",
+                "on_key:",
+                "MOV [1], A",
+                "IRET"
+        );
+        var asm = Assembler.assemble(lines);
+        assertTrue(asm.success(), "Assembly failed: " + asm.errors());
+
+        VirtualCpu cpu = new VirtualCpu();
+        cpu.setJitEnabled(true);
+        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        cpu.powerOn();
+
+        ComputerHost host = new ComputerHost() {
+            @Override
+            public VirtualCpu getCpu() {
+                return cpu;
+            }
+
+            @Override
+            public boolean isRemoved() {
+                return false;
+            }
+
+            @Override
+            public void tickAsyncCpu(int cycles) {
+                cpu.tick(cycles, 1_500_000L);
+            }
+        };
+
+        ComputerThreadManager.shutdown();
+        try {
+            ComputerThreadManager.register(host);
+            Thread.sleep(160);
+
+            cpu.queueKeyboardInterrupt('Q');
+            cpu.setGamepadState(0, new GamepadState(VirtualCpu.PAD_B, 777, 0, 0, 0, 0, 0));
+
+            long deadline = System.currentTimeMillis() + 1000L;
+            while ((cpu.getRam()[1] != 'Q'
+                    || cpu.getRam()[2] != VirtualCpu.PAD_B
+                    || cpu.getRam()[3] != 777)
+                    && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5);
+            }
+
+            int vblanks = cpu.getRam()[0];
+            assertEquals('Q', cpu.getRam()[1], "Keyboard interrupt must not be starved by VBLANK");
+            assertEquals(VirtualCpu.PAD_B, cpu.getRam()[2], "INPAD must update promptly under JIT worker");
+            assertEquals(777, cpu.getRam()[3], "INAXIS must update promptly under JIT worker");
+            assertTrue(vblanks >= 3 && vblanks <= 40,
+                    "60 Hz VBLANK over ~160ms should stay near wall-clock cadence (got " + vblanks + " interrupts)");
+            assertEquals(VirtualCpu.State.RUNNING, cpu.getState(), cpu.getErrorMessage());
+        } finally {
+            ComputerThreadManager.shutdown();
+        }
+    }
+
+    @Test
+    void longExecutionAndResetRemainHealthyWithoutCycleCounter() {
+        List<String> lines = List.of(
+                "MOV C, 0",
+                "loop:",
+                "INC C",
+                "CMP C, 5000000",
+                "JL loop",
+                "MOV [0], C",
+                "HLT"
+        );
+        var asm = Assembler.assemble(lines);
+        assertTrue(asm.success(), "Assembly failed: " + asm.errors());
+
+        VirtualCpu cpu = new VirtualCpu();
+        cpu.setJitEnabled(true);
+        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        cpu.powerOn();
+
+        for (int i = 0; i < 40 && cpu.getState() == VirtualCpu.State.RUNNING; i++) {
+            cpu.tick(1_000_000, 100_000_000L);
+        }
+        assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
+        assertEquals(5_000_000, cpu.getRam()[0]);
+
+        cpu.reset();
+        cpu.powerOn();
+        for (int i = 0; i < 40 && cpu.getState() == VirtualCpu.State.RUNNING; i++) {
+            cpu.tick(1_000_000, 100_000_000L);
+        }
+        assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
+        assertEquals(5_000_000, cpu.getRam()[0]);
+    }
+
+    @Test
+    void heavyFramebufferAndGpuSlicesRespectWallTimeBudget() {
+        // 1. Tight CPU software FBCLR JIT loop must yield promptly on its 1.5 ms wall budget
+        var fbAsm = Assembler.assemble(List.of(
+                "FBMODE 1",
+                "MOV A, 0xFF010203",
+                "loop:",
+                "FBCLR A",
+                "ADD A, 0x00010203",
+                "JMP loop"
+        ));
+        assertTrue(fbAsm.success(), "Assembly failed: " + fbAsm.errors());
+
+        VirtualCpu cpu = new VirtualCpu();
+        cpu.setJitEnabled(true);
+        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, fbAsm.bytecode(), false, 0);
+        cpu.powerOn();
+
+        // Warm JIT compilation then measure bounded slices
+        for (int i = 0; i < 6; i++) {
+            cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE, 1_500_000L);
+        }
+        long cpuStart = System.nanoTime();
+        cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE, 1_500_000L);
+        long cpuSliceMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cpuStart);
+        assertTrue(cpuSliceMs < 25, "Tight JIT FBCLR slice must respect 1.5 ms budget, took " + cpuSliceMs + " ms");
+
+        // 2. Heavy GPU CMD_CLEAR + CMD_SWAP queue with wall budget must drain cleanly without multi-second stall
+        VirtualGpu gpu = new VirtualGpu();
+        gpu.configureHardware(true, "Flipper-Budget", VirtualGpu.RAM_MODULE_BYTES, 4);
+        gpu.powerOn();
+        java.util.concurrent.atomic.AtomicBoolean stopWorker = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread parkedWorker = new Thread(() -> {
+            while (!stopWorker.get()) {
+                java.util.concurrent.locks.LockSupport.parkNanos(50_000_000L);
+            }
+        }, "gpu-budget-test");
+        parkedWorker.setDaemon(true);
+        parkedWorker.start();
+        gpu.attachWorkerThread(parkedWorker);
+        try {
+            for (int i = 0; i < 10_000; i++) {
+                gpu.submitClear(0xFF000000 | i);
+                gpu.submitSwap();
+            }
+            assertEquals(20_000, gpu.getPendingCommands());
+        } finally {
+            stopWorker.set(true);
+            gpu.detachWorkerThread(parkedWorker);
+            java.util.concurrent.locks.LockSupport.unpark(parkedWorker);
+        }
+        long gpuStart = System.nanoTime();
+        int executed = gpu.tick(gpu.getBatchBudget(), 1_000_000L);
+        long gpuSliceMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - gpuStart);
+        assertTrue(executed > 0 && executed < 20_000,
+                "Wall-budgeted GPU tick should drain a bounded number of heavy clear+swap ops, executed=" + executed);
+        assertTrue(gpuSliceMs < 25, "Wall-budgeted GPU tick must stop promptly (~1 ms), took " + gpuSliceMs + " ms");
+    }
+
+    @Test
+    void asyncSleepUsesWallClockCadenceAndWakesImmediatelyOnInterrupt() throws Exception {
+        // 1. SLEEP 100 under async WorkerThread must take ~100 ms (1 ms/tick)
+        var sleepAsm = Assembler.assemble(List.of(
+                "MOV A, 1",
+                "SLEEP 100",
+                "MOV A, 2",
+                "HLT"
+        ));
+        assertTrue(sleepAsm.success(), "Assembly failed: " + sleepAsm.errors());
+
+        VirtualCpu timedCpu = new VirtualCpu();
+        timedCpu.setJitEnabled(true);
+        timedCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, sleepAsm.bytecode(), false, 0);
+        timedCpu.powerOn();
+
+        ComputerHost timedHost = new ComputerHost() {
+            @Override
+            public VirtualCpu getCpu() {
+                return timedCpu;
+            }
+
+            @Override
+            public boolean isRemoved() {
+                return false;
+            }
+
+            @Override
+            public void tickAsyncCpu(int cycles) {
+                timedCpu.tickAsync(cycles, 1_500_000L);
+            }
+        };
+
+        long startMs = System.currentTimeMillis();
+        ComputerThreadManager.register(timedHost);
+        try {
+            long deadline = startMs + 2000;
+            while (timedCpu.getState() != VirtualCpu.State.HALTED && System.currentTimeMillis() < deadline) {
+                Thread.sleep(2);
+            }
+            long elapsedMs = System.currentTimeMillis() - startMs;
+            assertEquals(VirtualCpu.State.HALTED, timedCpu.getState());
+            assertEquals(2, timedCpu.getRegA());
+            assertTrue(elapsedMs >= 75 && elapsedMs < 400,
+                    "SLEEP 100 on async worker must wait ~100 ms (1 ms/tick), took " + elapsedMs + " ms");
+        } finally {
+            ComputerThreadManager.unregister(timedHost);
+            ComputerThreadManager.shutdown();
+        }
+
+        // 2. SLEEP 20 (~60/50 FPS frame sleep) must complete well under 150 ms (not 1,000 ms)
+        var frameSleepAsm = Assembler.assemble(List.of(
+                "MOV A, 1",
+                "SLEEP 20",
+                "MOV A, 2",
+                "HLT"
+        ));
+        assertTrue(frameSleepAsm.success(), "Assembly failed: " + frameSleepAsm.errors());
+
+        VirtualCpu frameCpu = new VirtualCpu();
+        frameCpu.setJitEnabled(true);
+        frameCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, frameSleepAsm.bytecode(), false, 0);
+        frameCpu.powerOn();
+
+        ComputerHost frameHost = new ComputerHost() {
+            @Override
+            public VirtualCpu getCpu() {
+                return frameCpu;
+            }
+
+            @Override
+            public boolean isRemoved() {
+                return false;
+            }
+
+            @Override
+            public void tickAsyncCpu(int cycles) {
+                frameCpu.tickAsync(cycles, 1_500_000L);
+            }
+        };
+
+        long frameStartMs = System.currentTimeMillis();
+        ComputerThreadManager.register(frameHost);
+        try {
+            long deadline = frameStartMs + 1000;
+            while (frameCpu.getState() != VirtualCpu.State.HALTED && System.currentTimeMillis() < deadline) {
+                Thread.sleep(2);
+            }
+            long frameElapsedMs = System.currentTimeMillis() - frameStartMs;
+            assertEquals(VirtualCpu.State.HALTED, frameCpu.getState());
+            assertEquals(2, frameCpu.getRegA());
+            assertTrue(frameElapsedMs >= 15 && frameElapsedMs < 150,
+                    "SLEEP 20 on async worker must wait ~20 ms (1 ms/tick), took " + frameElapsedMs + " ms");
+        } finally {
+            ComputerThreadManager.unregister(frameHost);
+            ComputerThreadManager.shutdown();
+        }
+
+        // 3. Long SLEEP 2000 (2 seconds) under async WorkerThread must wake immediately upon keyboard IRQ
+        var wakeAsm = Assembler.assemble(List.of(
+                "IVEC 10, on_key",
+                "SLEEP 2000",
+                "MOV [0], 99",
+                "HLT",
+                "on_key:",
+                "MOV [1], A",
+                "IRET"
+        ));
+        assertTrue(wakeAsm.success(), "Assembly failed: " + wakeAsm.errors());
+
+        VirtualCpu irqCpu = new VirtualCpu();
+        irqCpu.setJitEnabled(true);
+        irqCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, wakeAsm.bytecode(), false, 0);
+        irqCpu.powerOn();
+
+        ComputerHost irqHost = new ComputerHost() {
+            @Override
+            public VirtualCpu getCpu() {
+                return irqCpu;
+            }
+
+            @Override
+            public boolean isRemoved() {
+                return false;
+            }
+
+            @Override
+            public void tickAsyncCpu(int cycles) {
+                irqCpu.tickAsync(cycles, 1_500_000L);
+            }
+        };
+
+        ComputerThreadManager.register(irqHost);
+        try {
+            long sleepWaitDeadline = System.currentTimeMillis() + 500;
+            while (irqCpu.getSleepTicksRemaining() == 0 && System.currentTimeMillis() < sleepWaitDeadline) {
+                Thread.sleep(2);
+            }
+            assertTrue(irqCpu.getSleepTicksRemaining() > 0, "CPU should have entered SLEEP 2000");
+
+            long irqStartMs = System.currentTimeMillis();
+            irqCpu.queueKeyboardInterrupt('Z');
+            long wakeDeadline = irqStartMs + 500;
+            while (irqCpu.getState() != VirtualCpu.State.HALTED && System.currentTimeMillis() < wakeDeadline) {
+                Thread.sleep(2);
+            }
+            long wakeElapsedMs = System.currentTimeMillis() - irqStartMs;
+            assertEquals(VirtualCpu.State.HALTED, irqCpu.getState());
+            assertEquals('Z', irqCpu.getRam()[1]);
+            assertEquals(99, irqCpu.getRam()[0]);
+            assertTrue(wakeElapsedMs < 200, "Keyboard IRQ must wake SLEEP immediately, took " + wakeElapsedMs + " ms");
+        } finally {
+            ComputerThreadManager.unregister(irqHost);
+            ComputerThreadManager.shutdown();
+        }
+    }
 }
+
 

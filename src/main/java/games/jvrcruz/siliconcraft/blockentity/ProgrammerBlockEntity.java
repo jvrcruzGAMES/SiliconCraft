@@ -63,6 +63,10 @@ public class ProgrammerBlockEntity extends BaseMachineBlockEntity {
     }
 
     public boolean burnProgram(byte[] bytecode) {
+        return burnProgram(bytecode, new byte[0]);
+    }
+
+    public boolean burnProgram(byte[] bytecode, byte[] romfs) {
         if (bytecode == null || bytecode.length == 0) {
             return false;
         }
@@ -81,8 +85,12 @@ public class ProgrammerBlockEntity extends BaseMachineBlockEntity {
         // Consume 100 FE
         energyStorage.extractEnergyInternal(100, false);
 
+        byte[] romfsCopy = (romfs != null && romfs.length > 0) ? java.util.Arrays.copyOf(romfs, romfs.length) : new byte[0];
         ItemStack programmed = inputStack.copyWithCount(1);
-        programmed.set(ModDataComponents.ROM_DATA.get(), new RomData(java.util.Arrays.copyOf(bytecode, bytecode.length)));
+        programmed.set(ModDataComponents.ROM_DATA.get(), new RomData(
+                java.util.Arrays.copyOf(bytecode, bytecode.length),
+                romfsCopy
+        ));
         inputStack.shrink(1);
 
         if (outStack.isEmpty()) {

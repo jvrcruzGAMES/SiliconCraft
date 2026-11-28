@@ -20,8 +20,9 @@ public final class GpuJitCompiler implements Opcodes {
 
     public static final int MAX_TRACE_LENGTH = 48;
     public static final int MIN_TRACE_LENGTH = 2;
-    public static final int TRACE_COMPILE_THRESHOLD = 2;
+    public static final int TRACE_COMPILE_THRESHOLD = 4;
     public static final int MAX_COMPILED_TRACES = 64;
+    private static final Object[] EMPTY_STACK = new Object[0];
 
     private static final String GPU_INTERNAL = "games/jvrcruz/siliconcraft/vm/VirtualGpu";
     private static final String PIPELINE_INTERNAL = "games/jvrcruz/siliconcraft/vm/GpuJitCompiler$CompiledGpuPipeline";
@@ -166,14 +167,14 @@ public final class GpuJitCompiler implements Opcodes {
 
     static CompiledGpuPipeline compilePipeline() {
         String className = "games/jvrcruz/siliconcraft/vm/GpuJitPipeline_" + CLASS_COUNTER.getAndIncrement();
-        ClassWriter cw = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES);
+        ClassWriter cw = new SafeClassWriter(ClassWriter.COMPUTE_MAXS);
         cw.visit(V21, ACC_PUBLIC | ACC_FINAL, className, null, "java/lang/Object", new String[]{PIPELINE_INTERNAL});
 
         emitDefaultConstructor(cw);
 
         // executeBatch(VirtualGpu gpu, int start, int count, byte[] kinds, int[] a0..a6, int[][] pixels, int[] backBuffer, int[] vram)
         // Locals: 0=this, 1=gpu, 2=start, 3=count, 4=kinds, 5=a0, 6=a1, 7=a2, 8=a3, 9=a4, 10=a5, 11=a6, 12=pixels, 13=backBuffer, 14=vram
-        // 15=i, 16=end, 17=kind, 18=tmpX, 19=tmpY
+        // 15=i, 16=end, 17=tmpX, 18=tmpY
         MethodVisitor mv = cw.visitMethod(
                 ACC_PUBLIC,
                 "executeBatch",
@@ -191,11 +192,18 @@ public final class GpuJitCompiler implements Opcodes {
         mv.visitVarInsn(ILOAD, 2);
         mv.visitVarInsn(ISTORE, 15); // i = start
 
+        Object[] loopLocals = new Object[]{
+                className, GPU_INTERNAL, INTEGER, INTEGER, "[B",
+                "[I", "[I", "[I", "[I", "[I", "[I", "[I",
+                "[[I", "[I", "[I", INTEGER, INTEGER
+        };
+
         Label loopHead = new Label();
         Label loopEnd = new Label();
         Label nextIter = new Label();
 
         mv.visitLabel(loopHead);
+        mv.visitFrame(F_FULL, loopLocals.length, loopLocals, 0, EMPTY_STACK);
         mv.visitVarInsn(ILOAD, 15);
         mv.visitVarInsn(ILOAD, 16);
         mv.visitJumpInsn(IF_ICMPGE, loopEnd);
@@ -215,15 +223,18 @@ public final class GpuJitCompiler implements Opcodes {
 
         for (int k = 0; k < caseLabels.length; k++) {
             mv.visitLabel(caseLabels[k]);
-            emitCommandByLocalIndex(mv, k, 15, 5, 12, 13, 14, 1, 18, 19, nextIter);
+            mv.visitFrame(F_FULL, loopLocals.length, loopLocals, 0, EMPTY_STACK);
+            emitCommandByLocalIndex(mv, k, 15, 5, 12, 13, 14, 1, 17, 18, nextIter);
             mv.visitJumpInsn(GOTO, nextIter);
         }
 
         mv.visitLabel(nextIter);
+        mv.visitFrame(F_FULL, loopLocals.length, loopLocals, 0, EMPTY_STACK);
         mv.visitIincInsn(15, 1);
         mv.visitJumpInsn(GOTO, loopHead);
 
         mv.visitLabel(loopEnd);
+        mv.visitFrame(F_FULL, loopLocals.length, loopLocals, 0, EMPTY_STACK);
         mv.visitVarInsn(ILOAD, 3);
         mv.visitInsn(IRETURN);
 
@@ -236,7 +247,7 @@ public final class GpuJitCompiler implements Opcodes {
 
     static CompiledGpuTrace compileTrace(byte[] kinds, int offset, int len) {
         String className = "games/jvrcruz/siliconcraft/vm/GpuJitTrace_" + CLASS_COUNTER.getAndIncrement();
-        ClassWriter cw = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES);
+        ClassWriter cw = new SafeClassWriter(ClassWriter.COMPUTE_MAXS);
         cw.visit(V21, ACC_PUBLIC | ACC_FINAL, className, null, "java/lang/Object", new String[]{TRACE_INTERNAL});
 
         emitDefaultConstructor(cw);
@@ -253,6 +264,12 @@ public final class GpuJitCompiler implements Opcodes {
         );
         mv.visitCode();
 
+        Object[] traceLocals = new Object[]{
+                className, GPU_INTERNAL, INTEGER,
+                "[I", "[I", "[I", "[I", "[I", "[I", "[I",
+                "[[I", "[I", "[I", INTEGER
+        };
+
         for (int k = 0; k < len; k++) {
             int kind = kinds[offset + k] & 0xFF;
             if (k == 0) {
@@ -267,6 +284,9 @@ public final class GpuJitCompiler implements Opcodes {
             Label stepDone = new Label();
             emitCommandByLocalIndex(mv, kind, 13, 3, 10, 11, 12, 1, 14, 15, stepDone);
             mv.visitLabel(stepDone);
+            if (kind == VirtualGpu.CMD_SET_PIXEL) {
+                mv.visitFrame(F_FULL, traceLocals.length, traceLocals, 0, EMPTY_STACK);
+            }
         }
 
         mv.visitInsn(RETURN);

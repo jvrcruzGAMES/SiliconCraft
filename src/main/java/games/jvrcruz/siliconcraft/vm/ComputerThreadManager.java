@@ -44,12 +44,14 @@ public class ComputerThreadManager {
      * Park duration between CPU execution slices (1 ms = 1000 slices/sec, yielding ~485 MHz per JIT computer).
      */
     private static final long SLICE_PARK_NANOS = 1_000_000L;
+    private static final long SLICE_COOLDOWN_NANOS = 250_000L;
 
     /**
      * Park duration between active GPU execution slices (0.2 ms = 5000 slices/sec, 5x CPU slice cadence).
      * Idle GPU workers park longer and are woken immediately via LockSupport.unpark on command enqueue.
      */
     public static final long GPU_SLICE_PARK_NANOS = 200_000L;
+    private static final long GPU_COOLDOWN_PARK_NANOS = 100_000L;
     private static final long GPU_IDLE_PARK_NANOS = 5_000_000L;
 
     /**
@@ -57,11 +59,13 @@ public class ComputerThreadManager {
      * Active sync parks briefly (~4 ms) so rate-limited frames (8 ms = 125 Hz) drain promptly.
      */
     public static final long SYNC_ACTIVE_PARK_NANOS = 4_000_000L;
+    private static final long SYNC_COOLDOWN_PARK_NANOS = 1_000_000L;
     private static final long SYNC_IDLE_PARK_NANOS = 10_000_000L;
 
     private static final List<WorkerThread> WORKERS = new CopyOnWriteArrayList<>();
     private static final List<GpuWorkerThread> GPU_WORKERS = new CopyOnWriteArrayList<>();
     private static final List<SyncWorkerThread> SYNC_WORKERS = new CopyOnWriteArrayList<>();
+    private static final Set<ComputerHost> REGISTERED_EXECUTION_HOSTS = ConcurrentHashMap.newKeySet();
     private static final AtomicInteger THREAD_COUNTER = new AtomicInteger(1);
     private static final AtomicInteger GPU_THREAD_COUNTER = new AtomicInteger(1);
     private static final AtomicInteger SYNC_THREAD_COUNTER = new AtomicInteger(1);
@@ -73,6 +77,9 @@ public class ComputerThreadManager {
      */
     public static void register(ComputerHost computer) {
         if (computer == null || computer.isRemoved()) return;
+        if (REGISTERED_EXECUTION_HOSTS.contains(computer)) {
+            return;
+        }
 
         synchronized (ALLOCATION_LOCK) {
             boolean cpuRegistered = false;
@@ -134,6 +141,7 @@ public class ComputerThreadManager {
             }
 
             registerSyncLocked(computer);
+            REGISTERED_EXECUTION_HOSTS.add(computer);
         }
     }
 
@@ -177,6 +185,7 @@ public class ComputerThreadManager {
     public static void unregisterExecution(ComputerHost computer) {
         if (computer == null) return;
         synchronized (ALLOCATION_LOCK) {
+            REGISTERED_EXECUTION_HOSTS.remove(computer);
             for (WorkerThread worker : WORKERS) {
                 worker.remove(computer);
             }
@@ -193,6 +202,7 @@ public class ComputerThreadManager {
         if (computer == null) return;
 
         synchronized (ALLOCATION_LOCK) {
+            REGISTERED_EXECUTION_HOSTS.remove(computer);
             for (WorkerThread worker : WORKERS) {
                 worker.remove(computer);
             }
@@ -224,6 +234,7 @@ public class ComputerThreadManager {
         List<GpuWorkerThread> gpuWorkersToStop;
         List<SyncWorkerThread> syncWorkersToStop;
         synchronized (ALLOCATION_LOCK) {
+            REGISTERED_EXECUTION_HOSTS.clear();
             workersToStop = new java.util.ArrayList<>(WORKERS);
             for (WorkerThread worker : workersToStop) {
                 worker.stopWorker();
@@ -340,17 +351,20 @@ public class ComputerThreadManager {
 
                 idleTicks = 0;
                 long sliceStart = System.nanoTime();
+                boolean ranAny = false;
 
                 for (ComputerHost comp : computers) {
                     if (!running || isInterrupted()) break;
 
                     if (comp.isRemoved()) {
                         computers.remove(comp);
+                        REGISTERED_EXECUTION_HOSTS.remove(comp);
                         continue;
                     }
 
                     VirtualCpu cpu = comp.getCpu();
                     if (cpu != null && cpu.getState() == VirtualCpu.State.RUNNING) {
+                        ranAny = true;
                         try {
                             comp.tickAsyncCpu(CYCLES_PER_SLICE);
                         } catch (Throwable t) {
@@ -364,11 +378,15 @@ public class ComputerThreadManager {
 
                 if (!running || isInterrupted()) break;
 
-                long elapsed = System.nanoTime() - sliceStart;
-                if (elapsed < SLICE_PARK_NANOS) {
-                    LockSupport.parkNanos(SLICE_PARK_NANOS - elapsed);
+                if (!ranAny) {
+                    LockSupport.parkNanos(5_000_000L);
                 } else {
-                    Thread.yield();
+                    long elapsed = System.nanoTime() - sliceStart;
+                    if (elapsed < SLICE_PARK_NANOS) {
+                        LockSupport.parkNanos(SLICE_PARK_NANOS - elapsed);
+                    } else {
+                        LockSupport.parkNanos(SLICE_COOLDOWN_NANOS);
+                    }
                 }
             }
 
@@ -386,7 +404,7 @@ public class ComputerThreadManager {
         public GpuWorkerThread(int id) {
             super("SiliconCraft-GpuWorker-" + id);
             setDaemon(true);
-            setPriority(Math.min(Thread.MAX_PRIORITY, Thread.NORM_PRIORITY + 1));
+            setPriority(Thread.NORM_PRIORITY);
         }
 
         public void add(ComputerHost computer) {
@@ -452,6 +470,7 @@ public class ComputerThreadManager {
 
                     if (comp.isRemoved()) {
                         remove(comp);
+                        REGISTERED_EXECUTION_HOSTS.remove(comp);
                         continue;
                     }
 
@@ -479,7 +498,7 @@ public class ComputerThreadManager {
                     if (elapsed < GPU_SLICE_PARK_NANOS) {
                         LockSupport.parkNanos(GPU_SLICE_PARK_NANOS - elapsed);
                     } else {
-                        Thread.yield();
+                        LockSupport.parkNanos(GPU_COOLDOWN_PARK_NANOS);
                     }
                 } else {
                     LockSupport.parkNanos(GPU_IDLE_PARK_NANOS);
@@ -556,6 +575,7 @@ public class ComputerThreadManager {
 
                     if (comp.isRemoved()) {
                         remove(comp);
+                        REGISTERED_EXECUTION_HOSTS.remove(comp);
                         continue;
                     }
 
@@ -564,7 +584,11 @@ public class ComputerThreadManager {
                         if (comp.tickAsyncSync(sliceStart) || comp.hasPendingSyncWork()) {
                             hasMoreWork = true;
                         }
-                    } catch (Throwable ignored) {
+                    } catch (Throwable t) {
+                        if (t instanceof InterruptedException || !running || isInterrupted()) {
+                            break;
+                        }
+                        Siliconcraft.LOGGER.error("Unhandled exception on sync worker thread", t);
                     }
                 }
 
@@ -575,7 +599,7 @@ public class ComputerThreadManager {
                     if (elapsed < SYNC_ACTIVE_PARK_NANOS) {
                         LockSupport.parkNanos(SYNC_ACTIVE_PARK_NANOS - elapsed);
                     } else {
-                        Thread.yield();
+                        LockSupport.parkNanos(SYNC_COOLDOWN_PARK_NANOS);
                     }
                 } else {
                     LockSupport.parkNanos(SYNC_IDLE_PARK_NANOS);

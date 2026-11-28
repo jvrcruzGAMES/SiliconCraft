@@ -32,17 +32,22 @@ public final class FramebufferCodec {
     }
 
     public static byte[] compress(int[] pixels, int offset, int count) {
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new DeflaterOutputStream(baos), 32 * 1024))) {
-                out.writeInt(count);
-                for (int i = offset; i < offset + count; i++) {
-                    out.writeInt(pixels[i]);
-                }
-            }
+        if (pixels == null || count < 0 || offset < 0 || offset + count > pixels.length) {
+            return new byte[0];
+        }
+        Deflater deflater = new Deflater(Deflater.BEST_SPEED);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(4096, count / 4));
+        try (DeflaterOutputStream dos = new DeflaterOutputStream(baos, deflater, 32 * 1024)) {
+            byte[] header = new byte[4];
+            ByteBuffer.wrap(header).putInt(count);
+            dos.write(header);
+            writeIntsBulk(dos, pixels, offset, count);
+            dos.finish();
             return baos.toByteArray();
         } catch (Exception e) {
             return new byte[0];
+        } finally {
+            deflater.end();
         }
     }
 

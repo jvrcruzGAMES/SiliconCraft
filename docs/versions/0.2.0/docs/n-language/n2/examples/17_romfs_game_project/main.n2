@@ -1,0 +1,84 @@
+-- ============================================
+-- Program: 17_romfs_game_project/main.n2
+-- Description: Loads PNG spritesheet, Wavefront .obj mesh, and text data
+--              from bundled romfs assets using <Game>
+-- ============================================
+
+import <std>
+import <Game>
+import <DeviceKit>
+
+func main()
+    println("Embedded romfs files:")
+    local count = romfs_count()
+    println(count)
+
+    local i = 0
+    while i < count do
+        println(romfs_name(i))
+        i = i + 1
+    end
+
+    -- Read level title from assets/level.txt
+    local title = "ROMFS DEMO"
+    local txt_handle = romfs_open("assets/level.txt")
+    if txt_handle >= 0 then
+        title = romfs_read_text(txt_handle, 0, 64)
+    end
+
+    -- Load and slice 32x16 PNG spritesheet into two 16x16 animation frames
+    local hero_sprite = sprite_load("assets/hero.png")
+    if hero_sprite > 0 then
+        sprite_slice(hero_sprite, 16, 16)
+    end
+
+    -- Setup 3D scene and load Wavefront .obj mesh from romfs
+    g3d_cam_pos(0, 1800, 4200)
+    g3d_cam_look(0, 200, 0)
+    g3d_ambient(COLOR_WHITE, 400)
+    g3d_dir_light(500, 900, 600, COLOR_WHITE, 850)
+
+    local crate = g3d_load_obj("assets/crate.obj", 1400, 0xFFD98A3A)
+    if crate < 0 then
+        -- Fallback procedural cube if compiled without asset bundling
+        crate = g3d_box(1400, 1400, 1400, 0xFFD98A3A)
+    end
+    g3d_pos(crate, 0, 300, 0)
+
+    -- Setup Kaboom.js 2D hero entity powered by the PNG sprite
+    k2d_gravity(800)
+    local floor = k2d_rect(0, 480, GAME_WIDTH, 60, 0xFF23392D, "solid")
+    k2d_body(floor, 1, 0, 0, 0)
+
+    local hero = 0
+    if hero_sprite > 0 then
+        hero = k2d_sprite(120, 380, hero_sprite, 48, 48, "player")
+    else
+        hero = k2d_rect(120, 380, 48, 48, COLOR_CYAN, "player")
+    end
+    k2d_body(hero, 1, 1000, 150, 120)
+
+    local tick = 0
+    local anim_frame = 0
+    while tick < 180 do
+        local dt = game_begin(60)
+        if peek_key() == KEY_ESCAPE then
+            break
+        end
+
+        g3d_rot(crate, 18, tick * 2, 0)
+        k2d_step(dt)
+
+        if hero_sprite > 0 and tick % 15 == 0 then
+            anim_frame = 1 - anim_frame
+            k2d_visual(hero, hero_sprite, anim_frame, -1, 0, 1)
+        end
+
+        g3d_render(0xFF10182C)
+        k2d_draw(COLOR_TRANSPARENT)
+
+        game_text(20, 20, title, COLOR_WHITE, 2)
+        game_flip()
+        tick = tick + 1
+    end
+end

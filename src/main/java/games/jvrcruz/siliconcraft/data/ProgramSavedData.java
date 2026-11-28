@@ -119,7 +119,8 @@ public class ProgramSavedData extends SavedData {
                 candidate,
                 target.archName(),
                 target.bytecode(),
-                target.requiredInstructions()
+                target.requiredInstructions(),
+                target.romfs()
         ));
         setDirty();
         return new RenameResult(true, candidate, null);
@@ -175,7 +176,11 @@ public class ProgramSavedData extends SavedData {
                     req.addAll(BinaryBytecode.getRequiredInstructions(bytecode));
                 }
 
-                data.programs.add(new ProgramEntry(id, name, archName, bytecode, req));
+                byte[] romfs = pTag.contains("RomFs", Tag.TAG_BYTE_ARRAY)
+                        ? pTag.getByteArray("RomFs")
+                        : new byte[0];
+
+                data.programs.add(new ProgramEntry(id, name, archName, bytecode, req, romfs));
             }
         }
         if (!data.defaultsInitialized && data.programs.isEmpty()) {
@@ -195,6 +200,9 @@ public class ProgramSavedData extends SavedData {
             pTag.putString("Name", p.name());
             pTag.putString("ArchName", p.archName());
             pTag.putByteArray("Bytecode", p.bytecode());
+            if (p.romfs().length > 0) {
+                pTag.putByteArray("RomFs", p.romfs());
+            }
 
             ListTag reqTag = new ListTag();
             for (String r : p.requiredInstructions()) reqTag.add(StringTag.valueOf(r));

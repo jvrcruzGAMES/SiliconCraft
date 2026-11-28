@@ -13,8 +13,8 @@ import tempfile
 from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-WEBSITE = ROOT / "website"
-MANIFEST = WEBSITE / "versions.json"
+DOCS = ROOT / "docs"
+MANIFEST = DOCS / "versions.json"
 DEFAULT_URL = "http://sc.jvrcruz.games/"
 LEGACY_URL = "https://jvrcruzGAMES.github.io/SiliconCraft/"
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
@@ -42,11 +42,13 @@ def digest(directory):
 def release_directory(version):
     if not VERSION.fullmatch(version):
         raise ValueError(f"Invalid mod version: {version}")
-    return WEBSITE / "versions" / version
+    return DOCS / "versions" / version
 
 
-def rewrite_links(text, origin, destination):
+def rewrite_links(text, origin, destination, source_root):
     """Turn repository links into self-contained snapshot links."""
+    versions_dir = (DOCS / "versions").resolve()
+
     def replace(match):
         url = urlsplit(match[1])
         if url.scheme or url.netloc or not url.path:
@@ -56,8 +58,16 @@ def rewrite_links(text, origin, destination):
             target = Path("project.md")
         elif source == ROOT / "LICENSE":
             target = Path("license.md")
-        elif source.is_relative_to(ROOT / "docs"):
-            target = source.relative_to(ROOT / "docs")
+        elif source.is_relative_to(source_root):
+            target = source.relative_to(source_root)
+        elif origin == ROOT / "README.md" and source.is_relative_to(versions_dir):
+            parts = source.relative_to(versions_dir).parts
+            if len(parts) >= 3 and parts[1] == "docs":
+                target = Path(*parts[2:])
+            elif source.is_relative_to(ROOT):
+                return "](https://github.com/jvrcruzGAMES/SiliconCraft/blob/master/" + source.relative_to(ROOT).as_posix() + ")"
+            else:
+                raise ValueError(f"Unsupported local documentation link in {origin}: {url.path}")
         elif source.is_relative_to(ROOT):
             return "](https://github.com/jvrcruzGAMES/SiliconCraft/blob/master/" + source.relative_to(ROOT).as_posix() + ")"
         else:
@@ -67,28 +77,48 @@ def rewrite_links(text, origin, destination):
     return re.sub(r"\]\(([^)]+)\)", replace, text)
 
 
-def snapshot(version):
+def snapshot(version, source=None):
     if version != mod_version():
         raise ValueError(f"Snapshot {version} does not match mod_version={mod_version()}")
     manifest = read_manifest()
     target = release_directory(version)
     if target.exists() or any(item["version"] == version for item in manifest["versions"]):
         raise ValueError(f"Documentation for {version} already exists; existing snapshots are preserved")
+    if source is None:
+        latest = manifest.get("latest")
+        if not latest:
+            raise ValueError("Snapshot source directory is required when no previous version exists")
+        source_root = (release_directory(latest) / "docs").resolve()
+    else:
+        source_root = Path(source).resolve()
+    if source_root == DOCS.resolve() or not source_root.is_dir() or not (source_root / "README.md").is_file():
+        raise ValueError(f"Invalid snapshot source directory: {source_root}")
     # Stage the complete snapshot before changing the release registry.
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
         staged = Path(temporary) / "docs"
-        shutil.copytree(ROOT / "docs", staged)
-        for source in (ROOT / "docs").rglob("*.md"):
-            relative = source.relative_to(ROOT / "docs")
-            (staged / relative).write_text(rewrite_links(source.read_text(), source, relative))
+        shutil.copytree(source_root, staged)
+        for source_file in source_root.rglob("*.md"):
+            relative = source_file.relative_to(source_root)
+            if relative in (Path("project.md"), Path("license.md")):
+                continue
+            (staged / relative).write_text(rewrite_links(source_file.read_text(), source_file, relative, source_root))
         index = staged / "README.md"
-        index.write_text(index.read_text().replace(
-            "This directory is the working manual.",
-            f"This manual documents SiliconCraft **{version}**.",
-        ))
+        index_text = index.read_text()
+        if "This directory is the working manual." in index_text:
+            index_text = index_text.replace(
+                "This directory is the working manual.",
+                f"This manual documents SiliconCraft **{version}**.",
+            )
+        else:
+            index_text = re.sub(
+                r"This manual documents SiliconCraft \*\*[^*]+\*\*\.",
+                f"This manual documents SiliconCraft **{version}**.",
+                index_text,
+            )
+        index.write_text(index_text)
         (staged / "project.md").write_text(rewrite_links(
-            (ROOT / "README.md").read_text(), ROOT / "README.md", Path("project.md")))
+            (ROOT / "README.md").read_text(), ROOT / "README.md", Path("project.md"), source_root))
         (staged / "license.md").write_text("# MIT License\n\n```text\n" + (ROOT / "LICENSE").read_text() + "```\n")
         (staged / "assets").mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "src/main/resources/siliconcraft.png", staged / "assets/logo.png")
@@ -139,6 +169,7 @@ def navigation():
             {"Introduction": "n-language/n2/README.md"},
             {"Language guide": "n-language/n2/language.md"},
             {"Libraries": "n-language/n2/libraries.md"},
+            {"Game engine (<Game>)": "n-language/n2/games.md"},
             {"Projects and imports": "n-language/n2/projects.md"},
             {"External compiler (scc)": "n-language/n2/compiler.md"},
             {"DeviceKit peripherals": "n-language/n2/peripherals.md"},
@@ -181,21 +212,21 @@ def build(output, base_url):
                 # Hosting URLs apply to every release without rewriting preserved snapshots.
                 for document in prepared.rglob("*.md"):
                     document.write_text(document.read_text().replace(LEGACY_URL, base_url))
-                for asset in (WEBSITE / "assets").iterdir():
+                for asset in (DOCS / "assets").iterdir():
                     shutil.copyfile(asset, prepared / "assets" / asset.name)
                 config = {
                     "site_name": "SiliconCraft", "site_description": f"SiliconCraft {version} documentation",
                     "site_url": base_url + version + "/", "docs_dir": str(prepared),
                     "site_dir": str(stage / version), "use_directory_urls": True,
                     "repo_url": "https://github.com/jvrcruzGAMES/SiliconCraft", "edit_uri": "",
-                    "theme": {"name": "material", "custom_dir": str(WEBSITE / "overrides"),
+                    "theme": {"name": "material", "custom_dir": str(DOCS / "overrides"),
                               "logo": "assets/logo.png", "favicon": "assets/logo.png", "font": False,
                               "palette": [{"scheme": "slate", "primary": "custom", "accent": "teal"}],
                               "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.highlight"]},
                     "plugins": ["search"], "nav": json.loads((docs.parent / "navigation.json").read_text()),
                     "markdown_extensions": ["tables", "fenced_code", {"toc": {"permalink": True}},
                                             "pymdownx.highlight", "pymdownx.superfences"],
-                    "hooks": [str(WEBSITE / "hooks.py")],
+                    "hooks": [str(DOCS / "hooks.py")],
                     "extra_css": ["assets/style.css"], "extra_javascript": ["assets/versions.js"],
                     "extra": {"mod_version": version, "releases": releases},
                     "validation": {"links": {"anchors": "warn", "unrecognized_links": "warn"}},
@@ -216,7 +247,7 @@ img{{width:96px;image-rendering:pixelated}}h1{{font-size:2.5rem;line-height:1.15
 <p><a class="start" href="{latest}/">Read version {latest}</a></p><h2>Mod versions</h2><ul>{links}</ul>
 <p><a href="https://github.com/jvrcruzGAMES/SiliconCraft">Source on GitHub</a></p></main></body></html>''')
         (stage / ".nojekyll").touch()
-        shutil.copyfile(WEBSITE / "CNAME", stage / "CNAME")
+        shutil.copyfile(DOCS / "CNAME", stage / "CNAME")
         if output.exists():
             shutil.rmtree(output)
         shutil.copytree(stage, output)
@@ -226,7 +257,9 @@ img{{width:96px;image-rendering:pixelated}}h1{{font-size:2.5rem;line-height:1.15
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("snapshot").add_argument("version")
+    snap_parser = sub.add_parser("snapshot")
+    snap_parser.add_argument("version")
+    snap_parser.add_argument("--source", type=Path, default=None, help="Source manual directory (defaults to latest snapshot)")
     sub.add_parser("check")
     build_parser = sub.add_parser("build")
     build_parser.add_argument("--output", type=Path, default=ROOT / "build/docs-site")
@@ -234,7 +267,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "snapshot":
-            snapshot(args.version)
+            snapshot(args.version, args.source)
         elif args.command == "check":
             check()
         else:

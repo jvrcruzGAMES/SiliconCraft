@@ -16,18 +16,31 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn latest_docs_dir() -> PathBuf {
+    let manifest_path = repo_root().join("docs/versions.json");
+    let text = fs::read_to_string(&manifest_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {}", manifest_path.display(), e));
+    let key = "\"latest\"";
+    let key_idx = text
+        .find(key)
+        .unwrap_or_else(|| panic!("Missing \"latest\" in {}", manifest_path.display()));
+    let after_key = &text[key_idx + key.len()..];
+    let colon_idx = after_key.find(':').expect("Missing colon after latest");
+    let after_colon = &after_key[colon_idx + 1..];
+    let quote1 = after_colon.find('"').expect("Missing opening quote for latest version");
+    let rest = &after_colon[quote1 + 1..];
+    let quote2 = rest.find('"').expect("Missing closing quote for latest version");
+    let version = &rest[..quote2];
+    repo_root().join("docs/versions").join(version).join("docs")
+}
+
 fn default_opts() -> BuildOptions {
-    BuildOptions {
-        entrypoint: None,
-        include_dirs: Vec::new(),
-        output_name: None,
-        target: None,
-    }
+    BuildOptions::default()
 }
 
 #[test]
 fn compiles_all_n2_doc_examples() {
-    let examples_dir = repo_root().join("docs/n-language/n2/examples");
+    let examples_dir = latest_docs_dir().join("n-language/n2/examples");
     assert!(examples_dir.is_dir(), "Missing examples dir: {}", examples_dir.display());
 
     let mut count = 0usize;
@@ -57,7 +70,7 @@ fn compiles_all_n2_doc_examples() {
 
 #[test]
 fn compiles_multi_file_n2_oop_game_project() {
-    let project_dir = repo_root().join("docs/n-language/n2/examples/07_oop_game_project");
+    let project_dir = latest_docs_dir().join("n-language/n2/examples/07_oop_game_project");
     let res = compile_path(&project_dir, &default_opts())
         .unwrap_or_else(|errs| panic!("Failed to compile 07_oop_game_project: {:?}", errs));
     assert!(!res.package.bytecode.is_empty());
@@ -67,7 +80,7 @@ fn compiles_multi_file_n2_oop_game_project() {
 
 #[test]
 fn assembles_all_assembly_doc_examples() {
-    let asm_dir = repo_root().join("docs/assembly/examples");
+    let asm_dir = latest_docs_dir().join("assembly/examples");
     assert!(asm_dir.is_dir(), "Missing asm examples dir: {}", asm_dir.display());
 
     let mut count = 0usize;
@@ -229,7 +242,7 @@ fn resolves_include_dirs_for_n2_and_assembly() {
         entrypoint: Some("main.n2".to_string()),
         include_dirs: vec![lib_dir.clone()],
         output_name: Some("inc_n2.sc".to_string()),
-        target: None,
+        ..BuildOptions::default()
     };
     let n2_out = compile_path(&proj_dir, &opts)
         .unwrap_or_else(|e| panic!("Failed N2 -I test: {:?}", e));
@@ -247,6 +260,7 @@ fn resolves_include_dirs_for_n2_and_assembly() {
         include_dirs: vec![lib_dir],
         output_name: Some("inc_asm.sc".to_string()),
         target: Some("asm".to_string()),
+        ..BuildOptions::default()
     };
     let asm_out = compile_path(&proj_dir, &asm_opts)
         .unwrap_or_else(|e| panic!("Failed ASM -I test: {:?}", e));
@@ -381,3 +395,81 @@ fn emits_64bit_scbc_instructions_and_segments() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn compiles_game_engine_n2_and_bundles_romfs_assets() {
+    // 1) Multi-file 17_romfs_game_project auto-bundles assets/* into romfs
+    let project_dir = latest_docs_dir().join("n-language/n2/examples/17_romfs_game_project");
+    let res = compile_path(&project_dir, &default_opts())
+        .unwrap_or_else(|e| panic!("Failed to compile 17_romfs_game_project: {:?}", e));
+    assert!(!res.package.romfs.is_empty(), "Expected auto-bundled romfs section");
+    assert!(res.package.required_instructions.contains("RFSCOUNT"));
+    assert!(res.package.required_instructions.contains("RFSOPEN"));
+    assert!(res.package.required_instructions.contains("GSPRITE"));
+    assert!(res.package.required_instructions.contains("G2D"));
+    assert!(res.package.required_instructions.contains("G3D"));
+    assert!(res.package.required_instructions.contains("GFRAME"));
+
+    let pkg_bytes = res.package.to_bytes().expect("serialize romfs SCPK");
+    let manifest = ScPackage::parse_manifest(&pkg_bytes).expect("parse romfs manifest");
+    assert_eq!(manifest.sections.len(), 4);
+    assert_eq!(
+        manifest.sections[3].id,
+        siliconcraft_compiler::binary::SECTION_ROMFS
+    );
+    let roundtrip = ScPackage::from_bytes(&pkg_bytes).expect("roundtrip romfs SCPK");
+    assert_eq!(roundtrip.romfs, res.package.romfs);
+    let info = inspect_sc_summary(&pkg_bytes).expect("inspect romfs sc");
+    assert!(info.contains("assets/hero.png"));
+    assert!(info.contains("assets/crate.obj"));
+    assert!(info.contains("assets/level.txt"));
+    assert!(!info.contains("README.md"));
+    assert!(!info.contains("main.n2"));
+
+    // 2) Single-file CLI --romfs and --asset flags
+    let tmp = std::env::temp_dir().join("scc_test_romfs_cli");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("sprites")).unwrap();
+    fs::write(tmp.join("sprites/hero.txt"), b"SPRITE").unwrap();
+    fs::write(tmp.join("map.dat"), b"MAPDATA").unwrap();
+    fs::write(
+        tmp.join("game.n2"),
+        r#"
+import <std>
+import <Game>
+
+func main()
+    local c = romfs_count()
+    local h = romfs_open("tex/hero.txt")
+    local d = game_dist(0, 0, 3, 4)
+    println(c + h + d)
+end
+"#,
+    )
+    .unwrap();
+
+    let out_sc = tmp.join("out.sc");
+    let scc_bin = env!("CARGO_BIN_EXE_scc");
+    let status = Command::new(scc_bin)
+        .arg(tmp.join("game.n2"))
+        .arg("--romfs")
+        .arg(format!("{}:tex", tmp.join("sprites").display()))
+        .arg("--asset")
+        .arg(format!("{}:data/level1.dat", tmp.join("map.dat").display()))
+        .arg("-o")
+        .arg(&out_sc)
+        .status()
+        .expect("run scc with --romfs and --asset");
+    assert!(status.success(), "scc --romfs/--asset failed");
+
+    let cli_bytes = fs::read(&out_sc).unwrap();
+    let cli_pkg = ScPackage::from_bytes(&cli_bytes).expect("parse CLI romfs package");
+    assert!(!cli_pkg.romfs.is_empty());
+    assert!(cli_pkg.required_instructions.contains("GMATH"));
+    let cli_info = inspect_sc_summary(&cli_bytes).expect("inspect CLI sc");
+    assert!(cli_info.contains("tex/hero.txt"));
+    assert!(cli_info.contains("data/level1.dat"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+

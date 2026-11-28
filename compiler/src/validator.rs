@@ -15,6 +15,10 @@ pub const ALL_INSTRUCTIONS: &[&str] = &[
     "FBMODE", "FBSET", "FBGET", "FBCLR", "FBRECT", "FBLINE", "FBLIT", "FBSWAP", "FBWIDTH", "FBHEIGHT",
     // GPU & Graphics Handler
     "GFXSEL", "GFXSTAT", "GPUCLR", "GPURECT", "GPULINE", "GPUCIRC", "GPUTRI", "GPUVRAM", "GPUBLIT", "GPUSWAP", "GPUSYNC",
+    // ROMFS
+    "RFSCOUNT", "RFSOPEN", "RFSSIZE", "RFSNAME", "RFSREAD",
+    // Game Engine
+    "GSPRITE", "G2D", "G3D", "GMATH", "GFRAME",
     // Audio Buffer & Sound
     "APUSH", "ABUFW", "ACLR", "ASTAT", "ATONE", "APLAY",
     // Adjacent peripherals

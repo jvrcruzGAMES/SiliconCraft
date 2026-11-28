@@ -29,6 +29,8 @@ OPTIONS:
     -I, --include <DIR>     Add module/include search directory (repeatable)
     -n, --name <NAME>       Override program display name embedded in the .sc package
     -t, --target <TARGET>   Force target mode: auto (default), n2, or asm
+        --romfs <DIR[:PFX]> Pack assets from directory into romfs section (repeatable)
+        --asset <FILE[:MNT]> Pack single asset file into romfs at MNT path (repeatable)
         --emit-asm <FILE>   Write intermediate un-assembled N2 assembly to <FILE>
         --emit-bytecode <F> Write raw 64-bit SCBC binary bytecode (.o) to <F>
         --no-metadata       Omit the optional binary metadata section from .sc
@@ -147,11 +149,35 @@ fn run_info(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_mount_spec(spec: &str) -> (PathBuf, Option<String>) {
+    let bytes = spec.as_bytes();
+    let search_start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        2
+    } else {
+        0
+    };
+    if let Some(rel) = spec[search_start..].find(':') {
+        let idx = search_start + rel;
+        let path_part = &spec[..idx];
+        let mount_part = spec[idx + 1..].trim();
+        let mount = if mount_part.is_empty() {
+            None
+        } else {
+            Some(mount_part.to_string())
+        };
+        (PathBuf::from(path_part), mount)
+    } else {
+        (PathBuf::from(spec), None)
+    }
+}
+
 fn run_build(args: &[String], forced_target: Option<&str>) -> Result<(), i32> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut entrypoint: Option<String> = None;
     let mut include_dirs: Vec<PathBuf> = Vec::new();
+    let mut romfs_dirs: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut romfs_files: Vec<(PathBuf, Option<String>)> = Vec::new();
     let mut name: Option<String> = None;
     let mut target: Option<String> = forced_target.map(|s| s.to_string());
     let mut emit_asm: Option<PathBuf> = None;
@@ -193,6 +219,22 @@ fn run_build(args: &[String], forced_target: Option<&str>) -> Result<(), i32> {
             }
             arg if arg.starts_with("-I") && arg.len() > 2 => {
                 include_dirs.push(PathBuf::from(&arg[2..]));
+            }
+            "--romfs" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing directory after --romfs");
+                    return Err(2);
+                }
+                romfs_dirs.push(parse_mount_spec(&args[i]));
+            }
+            "--asset" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing file after --asset");
+                    return Err(2);
+                }
+                romfs_files.push(parse_mount_spec(&args[i]));
             }
             "-n" | "--name" => {
                 i += 1;
@@ -268,6 +310,8 @@ fn run_build(args: &[String], forced_target: Option<&str>) -> Result<(), i32> {
         include_dirs,
         output_name: derived_name,
         target,
+        romfs_dirs,
+        romfs_files,
     };
 
     let mut result = match compile_path(&input_path, &options) {
@@ -355,13 +399,19 @@ fn run_build(args: &[String], forced_target: Option<&str>) -> Result<(), i32> {
     }
 
     if !quiet {
+        let romfs_note = if result.package.romfs.is_empty() {
+            String::new()
+        } else {
+            format!(", romfs={}B", result.package.romfs.len())
+        };
         println!(
-            "Built {} -> {} ({} instructions, {} bytes, arch={})",
+            "Built {} -> {} ({} instructions, {} bytes, arch={}{})",
             result.package.name,
             output_path.display(),
             result.package.instruction_count(),
             byte_len,
-            result.package.arch
+            result.package.arch,
+            romfs_note
         );
     }
 

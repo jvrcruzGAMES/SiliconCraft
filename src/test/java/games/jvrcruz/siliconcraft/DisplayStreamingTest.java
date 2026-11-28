@@ -5,6 +5,7 @@ import games.jvrcruz.siliconcraft.network.FramebufferCodec;
 import games.jvrcruz.siliconcraft.vm.ComputerHost;
 import games.jvrcruz.siliconcraft.vm.ComputerThreadManager;
 import games.jvrcruz.siliconcraft.vm.DisplayStreamSession;
+import games.jvrcruz.siliconcraft.vm.GamepadState;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.AfterEach;
@@ -221,8 +222,8 @@ public class DisplayStreamingTest {
             this.pos = pos;
             this.session = new DisplayStreamSession(minIntervalNanos);
             Set<String> isa = Set.of(
-                    "MOV", "ADD", "JMP", "HLT",
-                    "FBMODE", "FBCLR",
+                    "MOV", "ADD", "CMP", "JNZ", "JMP", "HLT", "SLEEP",
+                    "INPAD", "INAXIS", "FBMODE", "FBCLR",
                     "GPUCLR", "GPUSWAP"
             );
             cpu.configure(isa, 4096, program, false, 0);
@@ -245,13 +246,13 @@ public class DisplayStreamingTest {
         @Override
         public void tickAsyncCpu(int cycles) {
             if (cpu.getState() == VirtualCpu.State.RUNNING) {
-                cpu.tick(cycles, 1_500_000L);
+                cpu.tickAsync(cycles, 1_500_000L);
             }
         }
 
         @Override
         public boolean hasPendingSyncWork() {
-            return cpu.isAnyFbDirty();
+            return session.hasPendingWork(cpu, 1);
         }
 
         @Override
@@ -325,11 +326,11 @@ public class DisplayStreamingTest {
         assertTrue(cpuHost.emittedFrameColors.size() >= 6,
                 "CPU framebuffer should stream >20 updates/sec off-tick, got " + cpuHost.emittedFrameColors.size()
                         + " state=" + cpuHost.cpu.getState() + " err=" + cpuHost.cpu.getErrorMessage()
-                        + " mode=" + cpuHost.cpu.getDisplayMode() + " cycles=" + cpuHost.cpu.getCycles());
+                        + " mode=" + cpuHost.cpu.getDisplayMode());
         assertTrue(gpuHost.emittedFrameColors.size() >= 6,
                 "GPU GPUSWAP should stream >20 updates/sec off-tick, got " + gpuHost.emittedFrameColors.size()
                         + " state=" + gpuHost.cpu.getState() + " err=" + gpuHost.cpu.getErrorMessage()
-                        + " mode=" + gpuHost.cpu.getDisplayMode() + " cycles=" + gpuHost.cpu.getCycles());
+                        + " mode=" + gpuHost.cpu.getDisplayMode());
 
         // Verify distinct frames decoded into ClientDisplayCache
         assertNotEquals(cpuHost.emittedFrameColors.get(0), cpuHost.emittedFrameColors.get(cpuHost.emittedFrameColors.size() - 1));
@@ -352,5 +353,98 @@ public class DisplayStreamingTest {
         long shutdownElapsed = System.currentTimeMillis() - shutdownStart;
         assertEquals(0, ComputerThreadManager.getActiveSyncWorkerCount());
         assertTrue(shutdownElapsed < 250, "Shutdown with sync workers must stay fast (<250ms), took " + shutdownElapsed + "ms");
+    }
+
+    @Test
+    public void testDisplayStreamSessionHasPendingWork() {
+        VirtualCpu cpu = new VirtualCpu();
+        cpu.configure(Set.of("OUT", "FBMODE", "FBCLR", "HLT"), 256, List.of("FBMODE 1", "FBCLR 0xFF112233", "OUT \"hi\"", "HLT"), false, 0);
+        cpu.powerOn();
+
+        DisplayStreamSession session = new DisplayStreamSession(0L);
+        UUID viewer1 = UUID.randomUUID();
+        UUID viewer2 = UUID.randomUUID();
+
+        // Unsynced terminal version always reports pending work
+        assertTrue(session.hasPendingWork(cpu, 0));
+        session.sendInitialSnapshot(viewer1, cpu, (f, b) -> {}, lines -> {});
+        assertFalse(session.hasPendingWork(cpu, 1));
+
+        // Second viewer joining or mode change or terminal update must report pending work
+        assertTrue(session.hasPendingWork(cpu, 2));
+        cpu.tick(10);
+        assertTrue(session.hasPendingWork(cpu, 1));
+    }
+
+    @Test
+    public void testInteractiveInputAndSleepStreamIntoClientDisplayCache() throws Exception {
+        // Program polls INPAD/INAXIS, paints idle green or active magenta, then sleeps 1 tick
+        List<String> program = List.of(
+                "  FBMODE 1",
+                "loop:",
+                "  INPAD A, 0",
+                "  INAXIS B, 0, 0",
+                "  CMP A, 0",
+                "  JNZ active",
+                "  CMP B, 0",
+                "  JNZ active",
+                "  GPUCLR 0xFF108020",
+                "  JMP present",
+                "active:",
+                "  GPUCLR 0xFFE020A0",
+                "present:",
+                "  GPUSWAP",
+                "  SLEEP 1",
+                "  JMP loop"
+        );
+        BlockPos pos = new BlockPos(9, 70, 9);
+        StreamingTestHost host = new StreamingTestHost(pos, program, true, 5_000_000L);
+        ComputerThreadManager.register(host);
+
+        // Wait for initial idle green frame in ClientDisplayCache
+        int[] px = new int[FB_PIXELS];
+        long idleDeadline = System.currentTimeMillis() + 1500;
+        long ver = 0L;
+        while (System.currentTimeMillis() < idleDeadline) {
+            long nextVer = ClientDisplayCache.copyFrameIfUpdated(pos, ver, px);
+            if (nextVer > 0 && nextVer != ver) {
+                ver = nextVer;
+                if (px[0] == 0xFF108020) {
+                    break;
+                }
+            }
+            Thread.sleep(5);
+        }
+        assertEquals(0xFF108020, px[0], "Initial streamed color should reflect idle input state");
+
+        // Send controller button/axis input and verify ClientDisplayCache reflects the updated frame
+        host.cpu.setGamepadState(0, new GamepadState(VirtualCpu.PAD_RIGHT, 900, 0, 0, 0, 0, 0));
+        long activeDeadline = System.currentTimeMillis() + 1500;
+        while (System.currentTimeMillis() < activeDeadline) {
+            long nextVer = ClientDisplayCache.copyFrameIfUpdated(pos, ver, px);
+            if (nextVer > 0 && nextVer != ver) {
+                ver = nextVer;
+                if (px[0] == 0xFFE020A0) {
+                    break;
+                }
+            }
+            Thread.sleep(5);
+        }
+        assertEquals(0xFFE020A0, px[0], "Streamed CRT frame should update promptly when controller input changes");
+
+        // Release input back to neutral and verify frame switches back to green
+        host.cpu.setGamepadState(0, GamepadState.NEUTRAL);
+        long releaseDeadline = System.currentTimeMillis() + 1500;
+        while (System.currentTimeMillis() < releaseDeadline) {
+            long nextVer = ClientDisplayCache.copyFrameIfUpdated(pos, ver, px);
+            if (nextVer > 0 && nextVer != ver) {
+                ver = nextVer;
+                if (px[0] == 0xFF108020) {
+                    break;
+                }
+            }
+            Thread.sleep(5);
+        }
+        assertEquals(0xFF108020, px[0], "Streamed CRT frame should reflect released neutral input");
     }
 }

@@ -34,13 +34,14 @@ public class DisplayStreamSession {
     private final int[] lastSentPixels = new int[VirtualCpu.FB_WIDTH * VirtualCpu.FB_HEIGHT];
     private final Set<UUID> syncedViewerIds = new HashSet<>();
 
-    private boolean hasSentPixelFrame = false;
-    private int lastSentMode = -1;
+    private volatile boolean hasSentPixelFrame = false;
+    private volatile int lastSentMode = -1;
     private int nextFrameId = 1;
     private long lastDisplayEmitNanos = 0L;
 
-    private long lastSentTerminalVersion = -1L;
+    private volatile long lastSentTerminalVersion = -1L;
     private List<String> lastSentTerminalLines = List.of();
+    private volatile int lastSyncedViewerCount = 0;
 
     public DisplayStreamSession() {
         this(DEFAULT_MIN_FRAME_INTERVAL_NANOS);
@@ -54,6 +55,7 @@ public class DisplayStreamSession {
         if (viewerId == null) return;
         synchronized (streamLock) {
             syncedViewerIds.remove(viewerId);
+            lastSyncedViewerCount = syncedViewerIds.size();
         }
     }
 
@@ -62,8 +64,22 @@ public class DisplayStreamSession {
             hasSentPixelFrame = false;
             lastSentMode = -1;
             syncedViewerIds.clear();
+            lastSyncedViewerCount = 0;
             lastDisplayEmitNanos = 0L;
         }
+    }
+
+    public boolean hasPendingWork(VirtualCpu cpu, int activeViewerCount) {
+        if (cpu == null) return false;
+        if (cpu.getTerminalVersion() != lastSentTerminalVersion) {
+            return true;
+        }
+        if (activeViewerCount <= 0) {
+            return false;
+        }
+        return cpu.isAnyFbDirty()
+                || lastSentMode != cpu.getDisplayMode()
+                || lastSyncedViewerCount != activeViewerCount;
     }
 
     public boolean sendInitialSnapshot(UUID viewerId, VirtualCpu cpu, FrameEmitter frameEmitter, TerminalEmitter terminalEmitter) {
@@ -78,6 +94,7 @@ public class DisplayStreamSession {
                 lastSentMode = mode;
                 lastDisplayEmitNanos = System.nanoTime();
                 syncedViewerIds.add(viewerId);
+                lastSyncedViewerCount = syncedViewerIds.size();
                 if (frameEmitter != null) {
                     frameEmitter.emit(new StreamFrame(mode, frameId, true, List.of(new byte[0])), hadOtherViewers);
                     emitted = true;
@@ -89,6 +106,7 @@ public class DisplayStreamSession {
                 lastSentMode = 1;
                 lastDisplayEmitNanos = System.nanoTime();
                 syncedViewerIds.add(viewerId);
+                lastSyncedViewerCount = syncedViewerIds.size();
                 if (frameEmitter != null && encoded.changed()) {
                     frameEmitter.emit(new StreamFrame(1, frameId, true, encoded.chunks()), hadOtherViewers);
                     emitted = true;
@@ -110,6 +128,7 @@ public class DisplayStreamSession {
         if (cpu == null || activeViewerIds == null) return false;
         synchronized (streamLock) {
             syncedViewerIds.retainAll(activeViewerIds);
+            lastSyncedViewerCount = syncedViewerIds.size();
             if (activeViewerIds.isEmpty()) {
                 return false;
             }
@@ -138,6 +157,7 @@ public class DisplayStreamSession {
                 boolean emitTextSwitch = hasNewViewer || lastSentMode != mode;
                 lastSentMode = mode;
                 syncedViewerIds.addAll(activeViewerIds);
+                lastSyncedViewerCount = syncedViewerIds.size();
                 if (emitTextSwitch && emitter != null) {
                     lastDisplayEmitNanos = nowNanos;
                     emitter.emit(new StreamFrame(mode, nextFrameId++, true, List.of(new byte[0])), true);
@@ -155,6 +175,7 @@ public class DisplayStreamSession {
 
             lastSentMode = 1;
             syncedViewerIds.addAll(activeViewerIds);
+            lastSyncedViewerCount = syncedViewerIds.size();
             if (!encoded.changed()) {
                 return false;
             }

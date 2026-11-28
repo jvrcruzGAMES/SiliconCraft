@@ -7,17 +7,24 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
 import java.lang.invoke.MethodHandles;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * ASM-based JIT compiler translating SiliconCraft 64-bit {@code SCBC} bytecode directly into
+ * Tiered ASM-based JIT compiler translating SiliconCraft 64-bit {@code SCBC} bytecode directly into
  * Java 21 JVM bytecode using {@link MethodHandles.Lookup#defineHiddenClass}.
  *
- * <p>Programs are split into fixed-size instruction chunks (128 instructions per method) and
- * compiled lazily on first execution into small hidden classes. This avoids huge constant pools,
- * 64 KB method bytecode limits, and OOM spikes when loading multi-megabyte binaries while
- * preserving direct JVM branches for intra-chunk loops, cached registers/flags in JVM local
- * variables, zero-boxing stack ops, and full exception/IVT parity.
+ * <p>Execution uses three cooperative tiers to minimize startup latency while maximizing steady-state
+ * throughput and keeping every generated JVM method well below HotSpot's 8 KB C2 HugeMethodLimit:
+ * <ol>
+ *   <li><b>Tier 0 (Fast Chunk-Aware Interpreter):</b> Cold/one-shot initialization code executes directly
+ *       without JIT compilation delay or classloading spikes.</li>
+ *   <li><b>Tier 1 (Per-Chunk JIT):</b> Once a 128-instruction chunk crosses its hot threshold, it compiles
+ *       using {@link ClassWriter#COMPUTE_MAXS} and basic-block hoisted budget/timer/IRQ checks.</li>
+ *   <li><b>Tier 2 (Monomorphic Compiled Region):</b> Frequently cross-jumping hot chunks consolidate into
+ *       a single {@code CompiledRegion} hidden class with zero megamorphic dispatch and zero per-transition
+ *       interrupt-JNI or field-sync exits.</li>
+ * </ol>
  */
 public final class CpuJitCompiler implements Opcodes {
 
@@ -25,33 +32,71 @@ public final class CpuJitCompiler implements Opcodes {
     static final int CHUNK_SIZE = 1 << CHUNK_SHIFT; // 128 instructions per chunk method
     static final int MAX_RESIDENT_CHUNKS = 2048;    // Cap live hidden classes (~262k active instructions)
 
+    static final int DEFAULT_HOT_THRESHOLD = 8;
+    static final int MAX_BLOCK_LEN = 12;
+    static final int PERIODIC_INTERVAL = 512;
+    static final int PERIODIC_MASK = -PERIODIC_INTERVAL;
+    static final int MAX_REGION_CHUNKS = 64;
+    static final int REGION_BUILD_TRANSITIONS = 32;
+    static final int MAX_REGION_REBUILDS = 12;
+    static final int MAX_BANK_BYTECODE_ESTIMATE = 4200;
+
     private static final String CPU_INTERNAL = "games/jvrcruz/siliconcraft/vm/VirtualCpu";
     private static final String STATE_DESC = "Lgames/jvrcruz/siliconcraft/vm/VirtualCpu$State;";
     private static final String STATE_INTERNAL = "games/jvrcruz/siliconcraft/vm/VirtualCpu$State";
     private static final String PROGRAM_INTERNAL = "games/jvrcruz/siliconcraft/vm/CpuJitCompiler$CompiledCpuProgram";
+    private static final String PROGRAM_DESC = "L" + PROGRAM_INTERNAL + ";";
     private static final String CHUNK_INTERNAL = "games/jvrcruz/siliconcraft/vm/CpuJitCompiler$CompiledChunk";
     private static final AtomicInteger CLASS_COUNTER = new AtomicInteger(1);
 
-    // Local variable indices for runChunk(VirtualCpu cpu, int pc, int executed, int maxCycles, long startNanos)
+    private static final Object[] EMPTY_STACK = new Object[0];
+    private static final Object[] EXCEPTION_STACK = new Object[]{"java/lang/Exception"};
+
+    private static final String CHUNK_METHOD_DESC = "(L" + CPU_INTERNAL + ";IIIJ[II)J";
+
+    // Local variable indices for static runChunk*(VirtualCpu cpu, int pc, int executed, int maxCycles, long startNanos, int[] ram, int nextPeriodic)
     private static final int L_CPU = 0;
     private static final int L_PC = 1;
     private static final int L_EXECUTED = 2;
     private static final int L_MAX_CYCLES = 3;
     private static final int L_START_NANOS = 4; // long occupies 4 and 5
-    private static final int L_REGA = 6;
-    private static final int L_REGB = 7;
-    private static final int L_REGC = 8;
-    private static final int L_REGD = 9;
-    private static final int L_FLAGZ = 10;
-    private static final int L_FLAGS = 11;
-    private static final int L_CYCLES = 12;
-    private static final int L_RAM = 13;
+    private static final int L_RAM = 6;
+    private static final int L_NEXT_PERIODIC = 7;
+    private static final int L_REGA = 8;
+    private static final int L_REGB = 9;
+    private static final int L_REGC = 10;
+    private static final int L_REGD = 11;
+    private static final int L_FLAGZ = 12;
+    private static final int L_FLAGS = 13;
     private static final int L_CUR_PC = 14;
     private static final int L_TMP0 = 15;
     private static final int L_TMP1 = 16;
     private static final int L_TMP2 = 17;
     private static final int L_TMP3 = 18;
     private static final int L_TMP4 = 19;
+    private static final int L_EXC = 20;
+
+    private static final Object[] RUN_CHUNK_LOCALS = new Object[]{
+            CPU_INTERNAL, // 0: cpu
+            INTEGER,      // 1: pc
+            INTEGER,      // 2: executed
+            INTEGER,      // 3: maxCycles
+            LONG,         // 4..5: startNanos
+            "[I",         // 6: ram
+            INTEGER,      // 7: nextPeriodic
+            INTEGER,      // 8: regA
+            INTEGER,      // 9: regB
+            INTEGER,      // 10: regC
+            INTEGER,      // 11: regD
+            INTEGER,      // 12: flagZ
+            INTEGER,      // 13: flagS
+            INTEGER,      // 14: curPc
+            INTEGER,      // 15: tmp0
+            INTEGER,      // 16: tmp1
+            INTEGER,      // 17: tmp2
+            INTEGER,      // 18: tmp3
+            INTEGER       // 19: tmp4
+    };
 
     private CpuJitCompiler() {}
 
@@ -72,7 +117,7 @@ public final class CpuJitCompiler implements Opcodes {
             BinaryBytecode.ExtOperand[] ext,
             boolean[] supportedOpcodeIds
     ) {
-        return new LazyCompiledCpuProgram(code, ext, supportedOpcodeIds, MAX_RESIDENT_CHUNKS);
+        return new LazyCompiledCpuProgram(code, ext, supportedOpcodeIds, MAX_RESIDENT_CHUNKS, DEFAULT_HOT_THRESHOLD, true);
     }
 
     static CompiledCpuProgram compileForTest(
@@ -81,29 +126,42 @@ public final class CpuJitCompiler implements Opcodes {
             boolean[] supportedOpcodeIds,
             int maxResidentChunks
     ) {
-        return new LazyCompiledCpuProgram(code, ext, supportedOpcodeIds, Math.max(1, maxResidentChunks));
+        return new LazyCompiledCpuProgram(code, ext, supportedOpcodeIds, Math.max(1, maxResidentChunks), 1, false);
     }
 
-    private static final class LazyCompiledCpuProgram implements CompiledCpuProgram {
+    static final class LazyCompiledCpuProgram implements CompiledCpuProgram {
         private final long[] code;
         private final int codeLen;
         private final BinaryBytecode.ExtOperand[] ext;
         private final boolean[] supportedOpcodeIds;
         private final int numChunks;
         private final int maxResidentChunks;
+        private final int hotThreshold;
+        private final boolean enableRegionConsolidation;
+
         private final CompiledChunk[] chunks;
         private final boolean[] chunkFailed;
+        private final int[] chunkHits;
         private final boolean[] chunkRecentlyUsed;
         private final int[] residentRing;
         private int residentCount = 0;
         private int ringCursor = 0;
         private int compiledChunkCount = 0;
 
+        private CompiledChunk activeRegion = null;
+        private short[] regionChunkToSlot = null;
+        private boolean regionNeedsRebuild = false;
+        private int crossChunkTransitions = 0;
+        private int regionRebuildCount = 0;
+        private int nextRegionTransitionThreshold = REGION_BUILD_TRANSITIONS;
+
         LazyCompiledCpuProgram(
                 long[] code,
                 BinaryBytecode.ExtOperand[] ext,
                 boolean[] supportedOpcodeIds,
-                int maxResidentChunks
+                int maxResidentChunks,
+                int hotThreshold,
+                boolean enableRegionConsolidation
         ) {
             this.code = code == null ? new long[0] : code;
             this.codeLen = this.code.length;
@@ -111,8 +169,11 @@ public final class CpuJitCompiler implements Opcodes {
             this.supportedOpcodeIds = supportedOpcodeIds == null ? new boolean[0] : supportedOpcodeIds;
             this.numChunks = this.codeLen == 0 ? 0 : ((this.codeLen + CHUNK_SIZE - 1) >>> CHUNK_SHIFT);
             this.maxResidentChunks = Math.max(1, maxResidentChunks);
+            this.hotThreshold = Math.max(1, hotThreshold);
+            this.enableRegionConsolidation = enableRegionConsolidation;
             this.chunks = new CompiledChunk[this.numChunks];
             this.chunkFailed = new boolean[this.numChunks];
+            this.chunkHits = new int[this.numChunks];
             if (this.numChunks > this.maxResidentChunks) {
                 this.chunkRecentlyUsed = new boolean[this.numChunks];
                 this.residentRing = new int[this.maxResidentChunks];
@@ -136,12 +197,12 @@ public final class CpuJitCompiler implements Opcodes {
 
             int pc = cpu.pc;
             int executed = 0;
+            int prevChunkIdx = -1;
             cpu.jitSliceYielded = false;
 
             while (cpu.jitProgram == this
                     && cpu.state == VirtualCpu.State.RUNNING
-                    && executed < maxCycles
-                    && !Thread.currentThread().isInterrupted()) {
+                    && executed < maxCycles) {
                 if (cpu.pendingAssemblyError != null) {
                     cpu.jitHandlePendingAssemblyError();
                     break;
@@ -151,14 +212,45 @@ public final class CpuJitCompiler implements Opcodes {
                     break;
                 }
 
+                // Finish tiny slice tails (< MAX_BLOCK_LEN) 1-by-1 cleanly
+                if (maxCycles - executed < MAX_BLOCK_LEN) {
+                    while (cpu.jitProgram == this
+                            && cpu.state == VirtualCpu.State.RUNNING
+                            && executed < maxCycles
+                            && cpu.sleepTicksRemaining == 0) {
+                        if (executed > 0 && (executed & 63) == 0 && cpu.jitPeriodicCheck(startNanos)) {
+                            break;
+                        }
+                        cpu.executeNextInstruction();
+                        executed++;
+                    }
+                    break;
+                }
+
                 int chunkIdx = pc >>> CHUNK_SHIFT;
                 if (chunkIdx < 0 || chunkIdx >= numChunks) {
                     cpu.jitTerminateEof();
                     break;
                 }
 
+                // Enter monomorphic compiled region directly whenever pc is inside it
+                if (activeRegion != null && regionChunkToSlot[chunkIdx] >= 0) {
+                    long packed = activeRegion.run(cpu, pc, executed, maxCycles, startNanos);
+                    executed = (int) (packed >>> 32);
+                    pc = (int) packed;
+                    int nextChunk = pc >>> CHUNK_SHIFT;
+                    if (nextChunk != chunkIdx) {
+                        crossChunkTransitions++;
+                    }
+                    prevChunkIdx = nextChunk;
+                    if (cpu.jitSliceYielded || cpu.sleepTicksRemaining > 0) {
+                        break;
+                    }
+                    continue;
+                }
+
                 if (chunkFailed[chunkIdx]) {
-                    if (executed > 0 && (executed & 63) == 0 && cpu.jitPeriodicCheck(cpu.cycles, startNanos)) {
+                    if (executed > 0 && (executed & 63) == 0 && cpu.jitPeriodicCheck(startNanos)) {
                         break;
                     }
                     cpu.executeNextInstruction();
@@ -172,22 +264,84 @@ public final class CpuJitCompiler implements Opcodes {
 
                 CompiledChunk chunk = chunks[chunkIdx];
                 if (chunk == null) {
-                    if (executed > 0 && (System.nanoTime() - startNanos > cpu.getActiveSliceBudgetNanos())) {
-                        cpu.jitSliceYielded = true;
-                        break;
-                    }
-                    chunk = compileAndCacheChunk(chunkIdx);
-                    if (chunk == null) {
-                        chunkFailed[chunkIdx] = true;
+                    int hits = ++chunkHits[chunkIdx];
+                    if (hits >= hotThreshold) {
+                        if (executed > 0 && (System.nanoTime() - startNanos > cpu.getActiveSliceBudgetNanos())) {
+                            cpu.jitSliceYielded = true;
+                            break;
+                        }
+                        chunk = compileAndCacheChunk(chunkIdx);
+                        if (chunk == null) {
+                            chunkFailed[chunkIdx] = true;
+                            continue;
+                        }
+                        if (prevChunkIdx >= 0 && prevChunkIdx != chunkIdx) {
+                            crossChunkTransitions++;
+                        }
+                    } else {
+                        // Fast Tier-0 burst inside the cold chunk (up to 64 cycles)
+                        int burst = 0;
+                        while (cpu.jitProgram == this
+                                && cpu.state == VirtualCpu.State.RUNNING
+                                && executed < maxCycles
+                                && cpu.sleepTicksRemaining == 0
+                                && (cpu.pc >>> CHUNK_SHIFT) == chunkIdx
+                                && burst < 64) {
+                            if (executed > 0 && (executed & 63) == 0 && cpu.jitPeriodicCheck(startNanos)) {
+                                break;
+                            }
+                            cpu.executeNextInstruction();
+                            executed++;
+                            burst++;
+                        }
+                        pc = cpu.pc;
+                        if (burst >= 64) {
+                            chunkHits[chunkIdx] += 2;
+                        }
+                        if (cpu.jitSliceYielded || cpu.sleepTicksRemaining > 0) {
+                            break;
+                        }
+                        prevChunkIdx = chunkIdx;
                         continue;
                     }
-                } else if (chunkRecentlyUsed != null) {
-                    chunkRecentlyUsed[chunkIdx] = true;
+                } else {
+                    chunkHits[chunkIdx]++;
+                    if (chunkRecentlyUsed != null) {
+                        chunkRecentlyUsed[chunkIdx] = true;
+                    }
+                    if (prevChunkIdx >= 0 && prevChunkIdx != chunkIdx) {
+                        crossChunkTransitions++;
+                    }
+                }
+
+                // Consolidate hot cross-jumping chunks into a multi-bank monomorphic region
+                if (enableRegionConsolidation
+                        && regionNeedsRebuild
+                        && crossChunkTransitions >= nextRegionTransitionThreshold
+                        && regionRebuildCount < MAX_REGION_REBUILDS
+                        && (executed == 0 || (System.nanoTime() - startNanos < (cpu.getActiveSliceBudgetNanos() >>> 1)))) {
+                    if (rebuildCompiledRegion()) {
+                        if (regionChunkToSlot[chunkIdx] >= 0) {
+                            long packed = activeRegion.run(cpu, pc, executed, maxCycles, startNanos);
+                            executed = (int) (packed >>> 32);
+                            pc = (int) packed;
+                            int nextChunk = pc >>> CHUNK_SHIFT;
+                            if (nextChunk != chunkIdx) {
+                                crossChunkTransitions++;
+                            }
+                            prevChunkIdx = nextChunk;
+                            if (cpu.jitSliceYielded || cpu.sleepTicksRemaining > 0) {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
                 }
 
                 long packed = chunk.run(cpu, pc, executed, maxCycles, startNanos);
                 executed = (int) (packed >>> 32);
                 pc = (int) packed;
+                prevChunkIdx = chunkIdx;
                 if (cpu.jitSliceYielded || cpu.sleepTicksRemaining > 0) {
                     break;
                 }
@@ -201,7 +355,7 @@ public final class CpuJitCompiler implements Opcodes {
             try {
                 int start = chunkIdx << CHUNK_SHIFT;
                 int end = Math.min(codeLen, start + CHUNK_SIZE);
-                compiled = compileChunk(start, end, code, codeLen, ext, supportedOpcodeIds);
+                compiled = compileChunk(chunkIdx, start, end, code, codeLen, ext, supportedOpcodeIds);
             } catch (LinkageError | RuntimeException e) {
                 Siliconcraft.LOGGER.warn("CPU JIT chunk {} compilation failed, falling back to interpreter", chunkIdx, e);
                 return null;
@@ -229,11 +383,144 @@ public final class CpuJitCompiler implements Opcodes {
 
             chunks[chunkIdx] = compiled;
             compiledChunkCount++;
+            if (enableRegionConsolidation && (regionChunkToSlot == null || regionChunkToSlot[chunkIdx] < 0)) {
+                regionNeedsRebuild = true;
+                if (regionRebuildCount > 0) {
+                    crossChunkTransitions += 8;
+                }
+            }
             return compiled;
+        }
+
+        private boolean rebuildCompiledRegion() {
+            int[] hotIds = new int[MAX_REGION_CHUNKS];
+            int[] hotScores = new int[MAX_REGION_CHUNKS];
+            int count = 0;
+
+            for (int c = 0; c < numChunks; c++) {
+                if (chunks[c] != null && !chunkFailed[c]) {
+                    int score = chunkHits[c];
+                    if (count < MAX_REGION_CHUNKS) {
+                        hotIds[count] = c;
+                        hotScores[count] = score;
+                        count++;
+                    } else {
+                        int minIdx = 0;
+                        for (int i = 1; i < count; i++) {
+                            if (hotScores[i] < hotScores[minIdx]) {
+                                minIdx = i;
+                            }
+                        }
+                        if (score > hotScores[minIdx]) {
+                            hotIds[minIdx] = c;
+                            hotScores[minIdx] = score;
+                        }
+                    }
+                }
+            }
+
+            regionNeedsRebuild = false;
+            if (count < 2) {
+                return false;
+            }
+
+            // Order selected chunks by hotness descending so the busiest chunks pack into the same bank
+            Integer[] order = new Integer[count];
+            for (int i = 0; i < count; i++) {
+                order[i] = hotIds[i];
+            }
+            Arrays.sort(order, (a, b) -> {
+                int cmp = Integer.compare(chunkHits[b], chunkHits[a]);
+                return cmp != 0 ? cmp : Integer.compare(a, b);
+            });
+
+            int[][] banks = packChunksIntoBanks(order, code, codeLen, ext);
+            short[] map = new short[numChunks];
+            Arrays.fill(map, (short) -1);
+            for (int b = 0; b < banks.length; b++) {
+                for (int c : banks[b]) {
+                    map[c] = (short) b;
+                }
+            }
+
+            try {
+                CompiledChunk region = compileRegion(banks, map, code, codeLen, ext, supportedOpcodeIds, this);
+                this.regionChunkToSlot = map;
+                this.activeRegion = region;
+                this.regionRebuildCount++;
+                this.crossChunkTransitions = 0;
+                this.nextRegionTransitionThreshold = REGION_BUILD_TRANSITIONS * (1 << Math.min(3, regionRebuildCount));
+                return true;
+            } catch (LinkageError | RuntimeException e) {
+                Siliconcraft.LOGGER.warn("CPU JIT region consolidation failed, continuing with per-chunk JIT", e);
+                this.regionRebuildCount = MAX_REGION_REBUILDS;
+                return false;
+            }
         }
     }
 
+    private static int[][] packChunksIntoBanks(
+            Integer[] orderedChunks,
+            long[] code,
+            int codeLen,
+            BinaryBytecode.ExtOperand[] ext
+    ) {
+        java.util.ArrayList<int[]> banks = new java.util.ArrayList<>();
+        java.util.ArrayList<Integer> current = new java.util.ArrayList<>();
+        int currentWeight = 320;
+
+        for (int chunkIdx : orderedChunks) {
+            int start = chunkIdx << CHUNK_SHIFT;
+            int end = Math.min(codeLen, start + CHUNK_SIZE);
+            int weight = estimateChunkBytecodeWeight(start, end, code, ext);
+            if (!current.isEmpty() && currentWeight + weight > MAX_BANK_BYTECODE_ESTIMATE) {
+                int[] arr = new int[current.size()];
+                for (int i = 0; i < arr.length; i++) {
+                    arr[i] = current.get(i);
+                }
+                Arrays.sort(arr);
+                banks.add(arr);
+                current.clear();
+                currentWeight = 320;
+            }
+            current.add(chunkIdx);
+            currentWeight += weight;
+        }
+        if (!current.isEmpty()) {
+            int[] arr = new int[current.size()];
+            for (int i = 0; i < arr.length; i++) {
+                arr[i] = current.get(i);
+            }
+            Arrays.sort(arr);
+            banks.add(arr);
+        }
+        return banks.toArray(new int[0][]);
+    }
+
+    private static int estimateChunkBytecodeWeight(int start, int end, long[] code, BinaryBytecode.ExtOperand[] ext) {
+        int count = end - start;
+        int firstActive = count;
+        int lastActive = -1;
+        int weight = 64;
+        for (int k = 0; k < count; k++) {
+            int op = BinaryBytecode.extractOpcode(code[start + k]);
+            if (op != BinaryBytecode.OP_NOP) {
+                if (k < firstActive) firstActive = k;
+                lastActive = k;
+                weight += 36;
+                if (op >= BinaryBytecode.OP_FBRECT) {
+                    weight += 24;
+                }
+            }
+        }
+        if (lastActive >= firstActive) {
+            weight += 20 + (lastActive - firstActive + 1) * 4;
+        }
+        return weight;
+    }
+
     private static CompiledChunk compileChunk(
+            int chunkIdx,
             int chunkStart,
             int chunkEnd,
             long[] code,
@@ -242,25 +529,12 @@ public final class CpuJitCompiler implements Opcodes {
             boolean[] supportedOpcodeIds
     ) {
         String className = "games/jvrcruz/siliconcraft/vm/CpuJitChunk_" + CLASS_COUNTER.getAndIncrement();
-        ClassWriter cw = new SafeClassWriter(ClassWriter.COMPUTE_FRAMES);
+        ClassWriter cw = new SafeClassWriter(ClassWriter.COMPUTE_MAXS);
         cw.visit(V21, ACC_PUBLIC | ACC_FINAL, className, null, "java/lang/Object", new String[]{CHUNK_INTERNAL});
 
         emitDefaultConstructor(cw);
-
-        // Instance bridge run(VirtualCpu, int pc, int executed, int maxCycles, long startNanos) -> runChunk(...)
-        MethodVisitor bridge = cw.visitMethod(ACC_PUBLIC, "run", "(L" + CPU_INTERNAL + ";IIIJ)J", null, null);
-        bridge.visitCode();
-        bridge.visitVarInsn(ALOAD, 1);
-        bridge.visitVarInsn(ILOAD, 2);
-        bridge.visitVarInsn(ILOAD, 3);
-        bridge.visitVarInsn(ILOAD, 4);
-        bridge.visitVarInsn(LLOAD, 5);
-        bridge.visitMethodInsn(INVOKESTATIC, className, "runChunk", "(L" + CPU_INTERNAL + ";IIIJ)J", false);
-        bridge.visitInsn(LRETURN);
-        bridge.visitMaxs(0, 0);
-        bridge.visitEnd();
-
-        emitChunkMethod(cw, chunkStart, chunkEnd, code, codeLen, ext, supportedOpcodeIds);
+        emitDirectBridge(cw, className, "runChunk");
+        emitChunkGroupMethod(cw, "runChunk", new int[]{chunkIdx}, code, codeLen, ext, supportedOpcodeIds);
 
         cw.visitEnd();
         byte[] bytes = cw.toByteArray();
@@ -274,6 +548,285 @@ public final class CpuJitCompiler implements Opcodes {
         }
     }
 
+    private static void emitDirectBridge(ClassWriter cw, String className, String targetMethod) {
+        MethodVisitor bridge = cw.visitMethod(ACC_PUBLIC, "run", "(L" + CPU_INTERNAL + ";IIIJ)J", null, null);
+        bridge.visitCode();
+        // Store nextPeriodic in local 7; packed result in 8,9
+        bridge.visitVarInsn(ILOAD, 3);
+        pushConst(bridge, PERIODIC_MASK);
+        bridge.visitInsn(IAND);
+        pushConst(bridge, PERIODIC_INTERVAL);
+        bridge.visitInsn(IADD);
+        bridge.visitVarInsn(ISTORE, 7);
+
+        bridge.visitVarInsn(ALOAD, 1);
+        bridge.visitVarInsn(ILOAD, 2);
+        bridge.visitVarInsn(ILOAD, 3);
+        bridge.visitVarInsn(ILOAD, 4);
+        bridge.visitVarInsn(LLOAD, 5);
+        bridge.visitVarInsn(ALOAD, 1);
+        bridge.visitFieldInsn(GETFIELD, CPU_INTERNAL, "ram", "[I");
+        bridge.visitVarInsn(ILOAD, 7);
+        bridge.visitMethodInsn(INVOKESTATIC, className, targetMethod, CHUNK_METHOD_DESC, false);
+        bridge.visitVarInsn(LSTORE, 8);
+
+        bridge.visitVarInsn(ALOAD, 1);
+        bridge.visitVarInsn(LLOAD, 8);
+        bridge.visitInsn(L2I);
+        bridge.visitFieldInsn(PUTFIELD, CPU_INTERNAL, "pc", "I");
+
+        bridge.visitVarInsn(LLOAD, 8);
+        bridge.visitInsn(LRETURN);
+        bridge.visitMaxs(0, 0);
+        bridge.visitEnd();
+    }
+
+    private static CompiledChunk compileRegion(
+            int[][] banks,
+            short[] chunkToBank,
+            long[] code,
+            int codeLen,
+            BinaryBytecode.ExtOperand[] ext,
+            boolean[] supportedOpcodeIds,
+            CompiledCpuProgram owner
+    ) {
+        String className = "games/jvrcruz/siliconcraft/vm/CpuJitRegion_" + CLASS_COUNTER.getAndIncrement();
+        ClassWriter cw = new SafeClassWriter(ClassWriter.COMPUTE_MAXS);
+        cw.visit(V21, ACC_PUBLIC | ACC_FINAL, className, null, "java/lang/Object", new String[]{CHUNK_INTERNAL});
+
+        if (banks.length == 1) {
+            emitDefaultConstructor(cw);
+            emitDirectBridge(cw, className, "bank_0");
+            emitChunkGroupMethod(cw, "bank_0", banks[0], code, codeLen, ext, supportedOpcodeIds);
+            cw.visitEnd();
+            byte[] bytes = cw.toByteArray();
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.lookup().defineHiddenClass(
+                        bytes, true, MethodHandles.Lookup.ClassOption.NESTMATE
+                );
+                return (CompiledChunk) lookup.lookupClass().getConstructor().newInstance();
+            } catch (Throwable t) {
+                throw new IllegalStateException("Failed to define CPU JIT region class", t);
+            }
+        }
+
+        cw.visitField(ACC_PRIVATE | ACC_FINAL, "chunkToSlot", "[S", null, null).visitEnd();
+        cw.visitField(ACC_PRIVATE | ACC_FINAL, "owner", PROGRAM_DESC, null, null).visitEnd();
+
+        MethodVisitor init = cw.visitMethod(ACC_PUBLIC, "<init>", "([S" + PROGRAM_DESC + ")V", null, null);
+        init.visitCode();
+        init.visitVarInsn(ALOAD, 0);
+        init.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        init.visitVarInsn(ALOAD, 0);
+        init.visitVarInsn(ALOAD, 1);
+        init.visitFieldInsn(PUTFIELD, className, "chunkToSlot", "[S");
+        init.visitVarInsn(ALOAD, 0);
+        init.visitVarInsn(ALOAD, 2);
+        init.visitFieldInsn(PUTFIELD, className, "owner", PROGRAM_DESC);
+        init.visitInsn(RETURN);
+        init.visitMaxs(0, 0);
+        init.visitEnd();
+
+        // Locals:
+        // 0=this, 1=cpu, 2=pc, 3=executed, 4=maxCycles, 5..6=startNanos
+        // 7=ram, 8=nextPeriodic, 9=slot, 10=chunkToSlot, 11=chunkIdx, 12=newExec, 13=newPc, 14..15=packed
+        MethodVisitor mv = cw.visitMethod(ACC_PUBLIC, "run", "(L" + CPU_INTERNAL + ";IIIJ)J", null, null);
+        mv.visitCode();
+
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "ram", "[I");
+        mv.visitVarInsn(ASTORE, 7);
+
+        mv.visitVarInsn(ILOAD, 3);
+        pushConst(mv, PERIODIC_MASK);
+        mv.visitInsn(IAND);
+        pushConst(mv, PERIODIC_INTERVAL);
+        mv.visitInsn(IADD);
+        mv.visitVarInsn(ISTORE, 8);
+
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitFieldInsn(GETFIELD, className, "chunkToSlot", "[S");
+        mv.visitVarInsn(ASTORE, 10);
+
+        Object[] loopLocals = new Object[]{
+                className, CPU_INTERNAL, INTEGER, INTEGER, INTEGER, LONG,
+                "[I", INTEGER, INTEGER, "[S", INTEGER, INTEGER, INTEGER, LONG
+        };
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, 9);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, 11);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, 12);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, 13);
+        mv.visitInsn(LCONST_0);
+        mv.visitVarInsn(LSTORE, 14);
+
+        Label loopTop = new Label();
+        Label loopExit = new Label();
+        Label periodicOk = new Label();
+        Label afterSwitch = new Label();
+
+        mv.visitLabel(loopTop);
+        mv.visitFrame(F_FULL, loopLocals.length, loopLocals, 0, EMPTY_STACK);
+
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "state", STATE_DESC);
+        mv.visitFieldInsn(GETSTATIC, STATE_INTERNAL, "RUNNING", STATE_DESC);
+        mv.visitJumpInsn(IF_ACMPNE, loopExit);
+
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "jitProgram", PROGRAM_DESC);
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitFieldInsn(GETFIELD, className, "owner", PROGRAM_DESC);
+        mv.visitJumpInsn(IF_ACMPNE, loopExit);
+
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "jitSliceYielded", "Z");
+        mv.visitJumpInsn(IFNE, loopExit);
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "sleepTicksRemaining", "I");
+        mv.visitJumpInsn(IFNE, loopExit);
+
+        mv.visitVarInsn(ILOAD, 3);
+        pushConst(mv, MAX_BLOCK_LEN);
+        mv.visitInsn(IADD);
+        mv.visitVarInsn(ILOAD, 4);
+        mv.visitJumpInsn(IF_ICMPGT, loopExit);
+
+        mv.visitVarInsn(ILOAD, 2);
+        pushConst(mv, CHUNK_SHIFT);
+        mv.visitInsn(IUSHR);
+        mv.visitVarInsn(ISTORE, 11);
+        mv.visitVarInsn(ILOAD, 11);
+        mv.visitJumpInsn(IFLT, loopExit);
+        mv.visitVarInsn(ILOAD, 11);
+        mv.visitVarInsn(ALOAD, 10);
+        mv.visitInsn(ARRAYLENGTH);
+        mv.visitJumpInsn(IF_ICMPGE, loopExit);
+
+        mv.visitVarInsn(ALOAD, 10);
+        mv.visitVarInsn(ILOAD, 11);
+        mv.visitInsn(SALOAD);
+        mv.visitVarInsn(ISTORE, 9);
+        mv.visitVarInsn(ILOAD, 9);
+        mv.visitJumpInsn(IFLT, loopExit);
+
+        mv.visitVarInsn(ILOAD, 3);
+        mv.visitVarInsn(ILOAD, 8);
+        mv.visitJumpInsn(IF_ICMPLT, periodicOk);
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitVarInsn(LLOAD, 5);
+        mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitPeriodicCheck", "(J)Z", false);
+        mv.visitJumpInsn(IFNE, loopExit);
+        mv.visitVarInsn(ILOAD, 3);
+        pushConst(mv, PERIODIC_MASK);
+        mv.visitInsn(IAND);
+        pushConst(mv, PERIODIC_INTERVAL);
+        mv.visitInsn(IADD);
+        mv.visitVarInsn(ISTORE, 8);
+
+        mv.visitLabel(periodicOk);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+
+        Label[] bankLabels = new Label[banks.length];
+        for (int b = 0; b < banks.length; b++) {
+            bankLabels[b] = new Label();
+        }
+        mv.visitVarInsn(ILOAD, 9);
+        mv.visitTableSwitchInsn(0, banks.length - 1, loopExit, bankLabels);
+
+        for (int b = 0; b < banks.length; b++) {
+            mv.visitLabel(bankLabels[b]);
+            mv.visitFrame(F_SAME, 0, null, 0, null);
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitVarInsn(ILOAD, 2);
+            mv.visitVarInsn(ILOAD, 3);
+            mv.visitVarInsn(ILOAD, 4);
+            mv.visitVarInsn(LLOAD, 5);
+            mv.visitVarInsn(ALOAD, 7);
+            mv.visitVarInsn(ILOAD, 8);
+            mv.visitMethodInsn(INVOKESTATIC, className, "bank_" + b, CHUNK_METHOD_DESC, false);
+            mv.visitVarInsn(LSTORE, 14);
+            if (b < banks.length - 1) {
+                mv.visitJumpInsn(GOTO, afterSwitch);
+            }
+        }
+
+        mv.visitLabel(afterSwitch);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+        mv.visitVarInsn(LLOAD, 14);
+        mv.visitIntInsn(BIPUSH, 32);
+        mv.visitInsn(LSHR);
+        mv.visitInsn(L2I);
+        mv.visitVarInsn(ISTORE, 12); // newExec
+
+        mv.visitVarInsn(LLOAD, 14);
+        mv.visitInsn(L2I);
+        mv.visitVarInsn(ISTORE, 13); // newPc
+
+        Label updateVars = new Label();
+        mv.visitVarInsn(ILOAD, 12);
+        mv.visitVarInsn(ILOAD, 3);
+        mv.visitJumpInsn(IF_ICMPNE, updateVars);
+
+        mv.visitVarInsn(ILOAD, 13);
+        mv.visitVarInsn(ILOAD, 2);
+        mv.visitJumpInsn(IF_ICMPEQ, loopExit);
+
+        mv.visitLabel(updateVars);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+        mv.visitVarInsn(ILOAD, 12);
+        mv.visitVarInsn(ISTORE, 3);
+        mv.visitVarInsn(ILOAD, 13);
+        mv.visitVarInsn(ISTORE, 2);
+        mv.visitVarInsn(ILOAD, 12);
+        pushConst(mv, PERIODIC_MASK);
+        mv.visitInsn(IAND);
+        pushConst(mv, PERIODIC_INTERVAL);
+        mv.visitInsn(IADD);
+        mv.visitVarInsn(ISTORE, 8);
+        mv.visitJumpInsn(GOTO, loopTop);
+
+        mv.visitLabel(loopExit);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitVarInsn(ILOAD, 2);
+        mv.visitFieldInsn(PUTFIELD, CPU_INTERNAL, "pc", "I");
+
+        mv.visitVarInsn(ILOAD, 3);
+        mv.visitInsn(I2L);
+        mv.visitIntInsn(BIPUSH, 32);
+        mv.visitInsn(LSHL);
+        mv.visitVarInsn(ILOAD, 2);
+        mv.visitInsn(I2L);
+        mv.visitLdcInsn(0xFFFFFFFFL);
+        mv.visitInsn(LAND);
+        mv.visitInsn(LOR);
+        mv.visitInsn(LRETURN);
+
+        mv.visitMaxs(0, 0);
+        mv.visitEnd();
+
+        for (int b = 0; b < banks.length; b++) {
+            emitChunkGroupMethod(cw, "bank_" + b, banks[b], code, codeLen, ext, supportedOpcodeIds);
+        }
+
+        cw.visitEnd();
+        byte[] bytes = cw.toByteArray();
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup().defineHiddenClass(
+                    bytes, true, MethodHandles.Lookup.ClassOption.NESTMATE
+            );
+            return (CompiledChunk) lookup.lookupClass()
+                    .getConstructor(short[].class, CompiledCpuProgram.class)
+                    .newInstance(chunkToBank, owner);
+        } catch (Throwable t) {
+            throw new IllegalStateException("Failed to define CPU JIT region class", t);
+        }
+    }
+
     private static void emitDefaultConstructor(ClassWriter cw) {
         MethodVisitor init = cw.visitMethod(ACC_PUBLIC, "<init>", "()V", null, null);
         init.visitCode();
@@ -284,29 +837,136 @@ public final class CpuJitCompiler implements Opcodes {
         init.visitEnd();
     }
 
-    private static void emitChunkMethod(
+    private static int findGroupSlot(int[] sortedGroupChunks, int chunkIdx) {
+        int len = sortedGroupChunks.length;
+        if (len == 1) {
+            return sortedGroupChunks[0] == chunkIdx ? 0 : -1;
+        }
+        return Arrays.binarySearch(sortedGroupChunks, chunkIdx);
+    }
+
+    private static void emitChunkGroupMethod(
             ClassWriter cw,
-            int chunkStart,
-            int chunkEnd,
+            String methodName,
+            int[] groupChunks,
             long[] code,
             int codeLen,
             BinaryBytecode.ExtOperand[] ext,
             boolean[] supportedOpcodeIds
     ) {
-        int count = chunkEnd - chunkStart;
+        int groupLen = groupChunks.length;
+        int[] chunkStarts = new int[groupLen];
+        int[] chunkEnds = new int[groupLen];
+        int[] counts = new int[groupLen];
+        boolean[][] isHeader = new boolean[groupLen][];
+
+        for (int s = 0; s < groupLen; s++) {
+            chunkStarts[s] = groupChunks[s] << CHUNK_SHIFT;
+            chunkEnds[s] = Math.min(codeLen, chunkStarts[s] + CHUNK_SIZE);
+            counts[s] = chunkEnds[s] - chunkStarts[s];
+            isHeader[s] = new boolean[counts[s]];
+            isHeader[s][0] = true;
+        }
+
+        // Pass 1a: collect all jump/call/block-end headers across the entire group
+        for (int s = 0; s < groupLen; s++) {
+            int cs = chunkStarts[s];
+            int count = counts[s];
+            for (int k = 0; k < count; k++) {
+                long word = code[cs + k];
+                int opcodeId = BinaryBytecode.extractOpcode(word);
+                if (opcodeId == BinaryBytecode.OP_JMP
+                        || opcodeId == BinaryBytecode.OP_CALL
+                        || (opcodeId >= BinaryBytecode.OP_JZ && opcodeId <= BinaryBytecode.OP_JGE)) {
+                    if (BinaryBytecode.extractOpMode(word, 0, ext) == BinaryBytecode.MODE_IMM) {
+                        int rawTarget = BinaryBytecode.extractOpImm(word, 0, ext);
+                        int target = Math.max(0, Math.min(rawTarget, codeLen));
+                        if (target < codeLen) {
+                            int tSlot = findGroupSlot(groupChunks, target >>> CHUNK_SHIFT);
+                            if (tSlot >= 0) {
+                                int tOff = target - chunkStarts[tSlot];
+                                if (tOff >= 0 && tOff < counts[tSlot]) {
+                                    isHeader[tSlot][tOff] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (endsSequentialBlock(opcodeId) && k + 1 < count) {
+                    isHeader[s][k + 1] = true;
+                }
+            }
+        }
+
+        // Pass 1b: compute compact [firstEmit .. lastEmit] BEFORE splitting long blocks so dead trailing NOPs never emit headers
+        int[][] blockLen = new int[groupLen][];
+        int[] firstEmit = new int[groupLen];
+        int[] lastEmit = new int[groupLen];
+        for (int s = 0; s < groupLen; s++) {
+            int cs = chunkStarts[s];
+            int count = counts[s];
+            int first = count;
+            int last = -1;
+            for (int k = 0; k < count; k++) {
+                int op = BinaryBytecode.extractOpcode(code[cs + k]);
+                if (op != BinaryBytecode.OP_NOP || isHeader[s][k]) {
+                    if (k < first) first = k;
+                    last = k;
+                }
+            }
+            if (last < first) {
+                first = 0;
+                last = 0;
+            }
+            firstEmit[s] = first;
+            lastEmit[s] = last;
+
+            int run = 0;
+            for (int k = first; k <= last; k++) {
+                if (isHeader[s][k]) {
+                    run = 1;
+                } else if (run >= MAX_BLOCK_LEN) {
+                    isHeader[s][k] = true;
+                    run = 1;
+                } else {
+                    run++;
+                }
+            }
+            blockLen[s] = new int[count];
+            for (int k = first; k <= last; k++) {
+                if (isHeader[s][k]) {
+                    int len = 1;
+                    while (k + len <= last && !isHeader[s][k + len]) {
+                        len++;
+                    }
+                    blockLen[s][k] = len;
+                }
+            }
+        }
+
         MethodVisitor mv = cw.visitMethod(
                 ACC_PRIVATE | ACC_STATIC,
-                "runChunk",
-                "(L" + CPU_INTERNAL + ";IIIJ)J",
+                methodName,
+                CHUNK_METHOD_DESC,
                 null,
                 null
         );
         mv.visitCode();
 
-        // Initialize cached locals BEFORE tryStart so exception handler always has defined locals
+        // Initialize cached locals & scratch locals BEFORE tryStart
         emitReloadLocals(mv);
         mv.visitVarInsn(ILOAD, L_PC);
         mv.visitVarInsn(ISTORE, L_CUR_PC);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, L_TMP0);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, L_TMP1);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, L_TMP2);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, L_TMP3);
+        mv.visitInsn(ICONST_0);
+        mv.visitVarInsn(ISTORE, L_TMP4);
 
         Label tryStart = new Label();
         Label tryEnd = new Label();
@@ -315,128 +975,308 @@ public final class CpuJitCompiler implements Opcodes {
 
         mv.visitLabel(tryStart);
 
-        Label[] instLabels = new Label[count];
-        for (int k = 0; k < count; k++) {
-            instLabels[k] = new Label();
+        Label[][] instLabels = new Label[groupLen][];
+        Label[][] headerLabels = new Label[groupLen][];
+        Label[] chunkDispatchLabels = new Label[groupLen];
+        Label[] chunkFallthrough = new Label[groupLen];
+        for (int s = 0; s < groupLen; s++) {
+            int count = counts[s];
+            instLabels[s] = new Label[count];
+            headerLabels[s] = new Label[count];
+            for (int k = firstEmit[s]; k <= lastEmit[s]; k++) {
+                instLabels[s][k] = new Label();
+                if (isHeader[s][k]) {
+                    headerLabels[s][k] = new Label();
+                }
+            }
+            chunkDispatchLabels[s] = new Label();
+            chunkFallthrough[s] = new Label();
         }
-        Label exitOutOfChunk = new Label();
 
-        if (count == 1) {
+        Label entryGuardsAndDispatch = new Label();
+        Label entryIrqCheck = new Label();
+        Label dispatchBodySwitch = new Label();
+        Label trampolineReturnPcLocal = new Label();
+        Label trampolinePeriodic = new Label();
+        Label trampolineIrq = new Label();
+
+        // First explicit frame in the method establishes full 0..20 locals
+        mv.visitLabel(entryGuardsAndDispatch);
+        mv.visitFrame(F_FULL, RUN_CHUNK_LOCALS.length, RUN_CHUNK_LOCALS, 0, EMPTY_STACK);
+
+        mv.visitVarInsn(ILOAD, L_EXECUTED);
+        pushConst(mv, MAX_BLOCK_LEN);
+        mv.visitInsn(IADD);
+        mv.visitVarInsn(ILOAD, L_MAX_CYCLES);
+        mv.visitJumpInsn(IF_ICMPGT, trampolineReturnPcLocal);
+
+        mv.visitVarInsn(ILOAD, L_EXECUTED);
+        mv.visitVarInsn(ILOAD, L_NEXT_PERIODIC);
+        mv.visitJumpInsn(IF_ICMPGE, trampolinePeriodic);
+
+        mv.visitLabel(entryIrqCheck);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+        mv.visitVarInsn(ALOAD, L_CPU);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "interruptQueueNonEmpty", "Z");
+        mv.visitJumpInsn(IFEQ, dispatchBodySwitch);
+        mv.visitVarInsn(ALOAD, L_CPU);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "interruptsEnabled", "Z");
+        mv.visitJumpInsn(IFEQ, dispatchBodySwitch);
+        mv.visitVarInsn(ALOAD, L_CPU);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "inInterruptHandler", "Z");
+        mv.visitJumpInsn(IFEQ, trampolineIrq);
+
+        mv.visitLabel(dispatchBodySwitch);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+
+        if (groupLen == 1) {
             mv.visitVarInsn(ILOAD, L_PC);
-            pushConst(mv, chunkStart);
-            mv.visitJumpInsn(IF_ICMPNE, exitOutOfChunk);
+            pushConst(mv, chunkStarts[0]);
+            mv.visitJumpInsn(IF_ICMPLT, trampolineReturnPcLocal);
+            mv.visitVarInsn(ILOAD, L_PC);
+            pushConst(mv, chunkEnds[0]);
+            mv.visitJumpInsn(IF_ICMPGE, trampolineReturnPcLocal);
         } else {
             mv.visitVarInsn(ILOAD, L_PC);
-            if (chunkStart != 0) {
-                pushConst(mv, chunkStart);
+            mv.visitJumpInsn(IFLT, trampolineReturnPcLocal);
+            mv.visitVarInsn(ILOAD, L_PC);
+            pushConst(mv, CHUNK_SHIFT);
+            mv.visitInsn(IUSHR);
+            mv.visitLookupSwitchInsn(trampolineReturnPcLocal, groupChunks, chunkDispatchLabels);
+        }
+
+        for (int s = 0; s < groupLen; s++) {
+            if (groupLen > 1) {
+                mv.visitLabel(chunkDispatchLabels[s]);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
+            }
+            int cs = chunkStarts[s];
+            int count = counts[s];
+            int fEmit = firstEmit[s];
+            int lEmit = lastEmit[s];
+
+            mv.visitVarInsn(ILOAD, L_PC);
+            if (cs != 0) {
+                pushConst(mv, cs);
                 mv.visitInsn(ISUB);
             }
-            mv.visitTableSwitchInsn(0, count - 1, exitOutOfChunk, instLabels);
-        }
+            mv.visitVarInsn(ISTORE, L_TMP0);
 
-        for (int k = 0; k < count; k++) {
-            int i = chunkStart + k;
-            long word = code[i];
-            int opcodeId = BinaryBytecode.extractOpcode(word);
-            int nextPc = i + 1;
-
-            mv.visitLabel(instLabels[k]);
-
-            // 1. Cycle budget check BEFORE executing instruction
-            Label budgetOk = new Label();
-            mv.visitVarInsn(ILOAD, L_EXECUTED);
-            mv.visitVarInsn(ILOAD, L_MAX_CYCLES);
-            mv.visitJumpInsn(IF_ICMPLT, budgetOk);
-            emitSyncLocals(mv, i);
-            emitReturnPackedConstPc(mv, i);
-            mv.visitLabel(budgetOk);
-
-            // 2. Periodic check every 64 cycles (after cycle 0): timer trigger, thread interrupt, wall-clock cap
-            Label afterPeriodic = new Label();
-            mv.visitVarInsn(ILOAD, L_EXECUTED);
-            mv.visitJumpInsn(IFEQ, afterPeriodic);
-            mv.visitVarInsn(ILOAD, L_EXECUTED);
-            mv.visitIntInsn(BIPUSH, 63);
-            mv.visitInsn(IAND);
-            mv.visitJumpInsn(IFNE, afterPeriodic);
-
-            mv.visitVarInsn(ALOAD, L_CPU);
-            mv.visitVarInsn(ILOAD, L_CYCLES);
-            mv.visitVarInsn(LLOAD, L_START_NANOS);
-            mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitPeriodicCheck", "(IJ)Z", false);
-            mv.visitJumpInsn(IFEQ, afterPeriodic);
-            emitSyncLocals(mv, i);
-            emitReturnPackedConstPc(mv, i);
-            mv.visitLabel(afterPeriodic);
-
-            // 3. Interrupt check at instruction boundary
-            Label afterIrq = new Label();
-            mv.visitVarInsn(ALOAD, L_CPU);
-            mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "interruptQueueNonEmpty", "Z");
-            mv.visitJumpInsn(IFEQ, afterIrq);
-            mv.visitVarInsn(ALOAD, L_CPU);
-            mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "interruptsEnabled", "Z");
-            mv.visitJumpInsn(IFEQ, afterIrq);
-            mv.visitVarInsn(ALOAD, L_CPU);
-            mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "inInterruptHandler", "Z");
-            mv.visitJumpInsn(IFNE, afterIrq);
-
-            emitSyncLocals(mv, i);
-            mv.visitVarInsn(ALOAD, L_CPU);
-            mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitCheckAndDispatchInterrupt", "()Z", false);
-            mv.visitJumpInsn(IFEQ, afterIrq);
-            mv.visitVarInsn(ALOAD, L_CPU);
-            mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "pc", "I");
-            mv.visitVarInsn(ISTORE, L_PC);
-            emitReturnPackedLocalPc(mv);
-            mv.visitLabel(afterIrq);
-
-            // 4. Record curPc and advance cycle counters (matching VirtualCpu line 617-619)
-            pushConst(mv, i);
-            mv.visitVarInsn(ISTORE, L_CUR_PC);
-            mv.visitIincInsn(L_CYCLES, 1);
-            mv.visitIincInsn(L_EXECUTED, 1);
-
-            // 5. NOP is always permitted even if omitted from ISA
-            if (opcodeId == BinaryBytecode.OP_NOP) {
-                continue;
-            }
-
-            // 6. Supported ISA validation baked in at compile time
-            if (opcodeId <= 0 || opcodeId >= supportedOpcodeIds.length || !supportedOpcodeIds[opcodeId]) {
-                emitSyncLocals(mv, nextPc);
-                mv.visitVarInsn(ALOAD, L_CPU);
-                pushConst(mv, i);
-                mv.visitLdcInsn(word);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitTriggerIllegalOpcode", "(IJ)V", false);
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "pc", "I");
+            if (fEmit > 0) {
+                Label afterLeadCheck = new Label();
+                mv.visitVarInsn(ILOAD, L_TMP0);
+                pushConst(mv, fEmit);
+                mv.visitJumpInsn(IF_ICMPGE, afterLeadCheck);
+                pushConst(mv, fEmit);
+                mv.visitVarInsn(ILOAD, L_TMP0);
+                mv.visitInsn(ISUB);
+                pushConst(mv, MAX_BLOCK_LEN);
+                mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(II)I", false);
+                mv.visitVarInsn(ISTORE, L_TMP1);
+                mv.visitVarInsn(ILOAD, L_EXECUTED);
+                mv.visitVarInsn(ILOAD, L_TMP1);
+                mv.visitInsn(IADD);
+                mv.visitVarInsn(ISTORE, L_EXECUTED);
+                mv.visitVarInsn(ILOAD, L_PC);
+                mv.visitVarInsn(ILOAD, L_TMP1);
+                mv.visitInsn(IADD);
                 mv.visitVarInsn(ISTORE, L_PC);
-                emitReturnPackedLocalPc(mv);
-                continue;
+                mv.visitJumpInsn(GOTO, entryGuardsAndDispatch);
+                mv.visitLabel(afterLeadCheck);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
             }
 
-            // 7. Emit instruction lowering
-            emitInstruction(mv, i, nextPc, word, chunkStart, chunkEnd, codeLen, ext, instLabels);
+            if (lEmit < count - 1) {
+                Label afterTrailCheck = new Label();
+                mv.visitVarInsn(ILOAD, L_TMP0);
+                pushConst(mv, lEmit);
+                mv.visitJumpInsn(IF_ICMPLE, afterTrailCheck);
+                pushConst(mv, count);
+                mv.visitVarInsn(ILOAD, L_TMP0);
+                mv.visitInsn(ISUB);
+                pushConst(mv, MAX_BLOCK_LEN);
+                mv.visitMethodInsn(INVOKESTATIC, "java/lang/Math", "min", "(II)I", false);
+                mv.visitVarInsn(ISTORE, L_TMP1);
+                mv.visitVarInsn(ILOAD, L_EXECUTED);
+                mv.visitVarInsn(ILOAD, L_TMP1);
+                mv.visitInsn(IADD);
+                mv.visitVarInsn(ISTORE, L_EXECUTED);
+                mv.visitVarInsn(ILOAD, L_PC);
+                mv.visitVarInsn(ILOAD, L_TMP1);
+                mv.visitInsn(IADD);
+                mv.visitVarInsn(ISTORE, L_PC);
+                mv.visitJumpInsn(GOTO, entryGuardsAndDispatch);
+                mv.visitLabel(afterTrailCheck);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
+            }
+
+            if (fEmit == lEmit) {
+                mv.visitJumpInsn(GOTO, instLabels[s][fEmit]);
+            } else {
+                int span = lEmit - fEmit + 1;
+                Label[] activeTargets = new Label[span];
+                for (int idx = 0; idx < span; idx++) {
+                    activeTargets[idx] = instLabels[s][fEmit + idx];
+                }
+                mv.visitVarInsn(ILOAD, L_TMP0);
+                if (fEmit != 0) {
+                    pushConst(mv, fEmit);
+                    mv.visitInsn(ISUB);
+                }
+                mv.visitTableSwitchInsn(0, span - 1, trampolineReturnPcLocal, activeTargets);
+            }
         }
 
-        // Fallthrough past last instruction in chunk
-        mv.visitLabel(exitOutOfChunk);
-        emitSyncLocals(mv, chunkEnd);
-        emitReturnPackedConstPc(mv, chunkEnd);
+        // Emit instructions for each chunk in the group
+        for (int s = 0; s < groupLen; s++) {
+            int cs = chunkStarts[s];
+            int ce = chunkEnds[s];
+            int fEmit = firstEmit[s];
+            int lEmit = lastEmit[s];
+
+            for (int k = fEmit; k <= lEmit; k++) {
+                int i = cs + k;
+                long word = code[i];
+                int opcodeId = BinaryBytecode.extractOpcode(word);
+                int nextPc = i + 1;
+                Label nextInstLabel = (k < lEmit)
+                        ? (isHeader[s][k + 1] ? headerLabels[s][k + 1] : instLabels[s][k + 1])
+                        : chunkFallthrough[s];
+
+                if (isHeader[s][k]) {
+                    mv.visitLabel(headerLabels[s][k]);
+                    mv.visitFrame(F_SAME, 0, null, 0, null);
+
+                    int bLen = blockLen[s][k];
+                    Label afterBudget = new Label();
+                    mv.visitVarInsn(ILOAD, L_EXECUTED);
+                    pushConst(mv, bLen);
+                    mv.visitInsn(IADD);
+                    mv.visitVarInsn(ILOAD, L_MAX_CYCLES);
+                    mv.visitJumpInsn(IF_ICMPLE, afterBudget);
+                    pushConst(mv, i);
+                    mv.visitVarInsn(ISTORE, L_PC);
+                    mv.visitJumpInsn(GOTO, trampolineReturnPcLocal);
+
+                    mv.visitLabel(afterBudget);
+                    mv.visitFrame(F_SAME, 0, null, 0, null);
+                    Label afterPeriodic = new Label();
+                    mv.visitVarInsn(ILOAD, L_EXECUTED);
+                    mv.visitVarInsn(ILOAD, L_NEXT_PERIODIC);
+                    mv.visitJumpInsn(IF_ICMPLT, afterPeriodic);
+                    pushConst(mv, i);
+                    mv.visitVarInsn(ISTORE, L_PC);
+                    mv.visitJumpInsn(GOTO, trampolinePeriodic);
+
+                    mv.visitLabel(afterPeriodic);
+                    mv.visitFrame(F_SAME, 0, null, 0, null);
+                    mv.visitVarInsn(ALOAD, L_CPU);
+                    mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "interruptQueueNonEmpty", "Z");
+                    mv.visitJumpInsn(IFEQ, instLabels[s][k]);
+                    mv.visitVarInsn(ALOAD, L_CPU);
+                    mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "interruptsEnabled", "Z");
+                    mv.visitJumpInsn(IFEQ, instLabels[s][k]);
+                    mv.visitVarInsn(ALOAD, L_CPU);
+                    mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "inInterruptHandler", "Z");
+                    mv.visitJumpInsn(IFNE, instLabels[s][k]);
+                    pushConst(mv, i);
+                    mv.visitVarInsn(ISTORE, L_PC);
+                    mv.visitJumpInsn(GOTO, trampolineIrq);
+                }
+
+                mv.visitLabel(instLabels[s][k]);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
+
+                if (canInstructionThrow(word, opcodeId, ext)) {
+                    pushConst(mv, i);
+                    mv.visitVarInsn(ISTORE, L_CUR_PC);
+                }
+                mv.visitIincInsn(L_EXECUTED, 1);
+
+                if (opcodeId == BinaryBytecode.OP_NOP) {
+                    continue;
+                }
+
+                if (opcodeId <= 0 || opcodeId >= supportedOpcodeIds.length || !supportedOpcodeIds[opcodeId]) {
+                    emitSyncAll(mv, nextPc);
+                    mv.visitVarInsn(ALOAD, L_CPU);
+                    pushConst(mv, i);
+                    mv.visitLdcInsn(word);
+                    mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitTriggerIllegalOpcode", "(IJ)V", false);
+                    mv.visitVarInsn(ALOAD, L_CPU);
+                    mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "pc", "I");
+                    mv.visitVarInsn(ISTORE, L_PC);
+                    emitReturnPackedLocalPc(mv);
+                    continue;
+                }
+
+                emitInstruction(
+                        mv, i, nextPc, word, groupChunks, chunkStarts, counts, codeLen, ext,
+                        headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal
+                );
+            }
+
+            mv.visitLabel(chunkFallthrough[s]);
+            mv.visitFrame(F_SAME, 0, null, 0, null);
+            int resumePc = cs + lEmit + 1;
+            if (lEmit == counts[s] - 1 && s + 1 < groupLen && ce == chunkStarts[s + 1] && firstEmit[s + 1] == 0) {
+                mv.visitJumpInsn(GOTO, headerLabels[s + 1][0]);
+            } else {
+                pushConst(mv, resumePc);
+                mv.visitVarInsn(ISTORE, L_PC);
+                if (lEmit == counts[s] - 1 && findGroupSlot(groupChunks, resumePc >>> CHUNK_SHIFT) < 0) {
+                    mv.visitJumpInsn(GOTO, trampolineReturnPcLocal);
+                } else {
+                    mv.visitJumpInsn(GOTO, entryGuardsAndDispatch);
+                }
+            }
+        }
+
+        // Shared return trampoline
+        mv.visitLabel(trampolineReturnPcLocal);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+        emitSyncRegFlags(mv);
+        emitReturnPackedLocalPc(mv);
+
+        // Shared periodic check trampoline
+        mv.visitLabel(trampolinePeriodic);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+        mv.visitVarInsn(ILOAD, L_EXECUTED);
+        pushConst(mv, PERIODIC_INTERVAL);
+        mv.visitInsn(IADD);
+        mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
+
+        mv.visitVarInsn(ALOAD, L_CPU);
+        mv.visitVarInsn(LLOAD, L_START_NANOS);
+        mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitPeriodicCheck", "(J)Z", false);
+        mv.visitJumpInsn(IFNE, trampolineReturnPcLocal);
+        mv.visitJumpInsn(GOTO, entryIrqCheck);
+
+        // Shared IRQ dispatch trampoline
+        mv.visitLabel(trampolineIrq);
+        mv.visitFrame(F_SAME, 0, null, 0, null);
+        emitSyncAllWithPcLocal(mv);
+        mv.visitVarInsn(ALOAD, L_CPU);
+        mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitCheckAndDispatchInterrupt", "()Z", false);
+        mv.visitJumpInsn(IFEQ, dispatchBodySwitch);
+        mv.visitVarInsn(ALOAD, L_CPU);
+        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "pc", "I");
+        mv.visitVarInsn(ISTORE, L_PC);
+        emitReturnPackedLocalPc(mv);
 
         mv.visitLabel(tryEnd);
 
         // Exception handler: exception reference on top of stack
         mv.visitLabel(catchHandler);
-        mv.visitVarInsn(ASTORE, L_TMP4);
+        mv.visitFrame(F_FULL, RUN_CHUNK_LOCALS.length, RUN_CHUNK_LOCALS, 1, EXCEPTION_STACK);
+        mv.visitVarInsn(ASTORE, L_EXC);
         mv.visitVarInsn(ILOAD, L_CUR_PC);
         mv.visitInsn(ICONST_1);
         mv.visitInsn(IADD);
         mv.visitVarInsn(ISTORE, L_PC);
-        emitSyncLocalsWithPcLocal(mv);
+        emitSyncAllWithPcLocal(mv);
         mv.visitVarInsn(ALOAD, L_CPU);
-        mv.visitVarInsn(ALOAD, L_TMP4);
+        mv.visitVarInsn(ALOAD, L_EXC);
         mv.visitVarInsn(ILOAD, L_CUR_PC);
         mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitHandleException", "(Ljava/lang/Exception;I)V", false);
         mv.visitVarInsn(ALOAD, L_CPU);
@@ -448,16 +1288,152 @@ public final class CpuJitCompiler implements Opcodes {
         mv.visitEnd();
     }
 
+    private static boolean endsSequentialBlock(int opcodeId) {
+        return switch (opcodeId) {
+            case BinaryBytecode.OP_JMP,
+                 BinaryBytecode.OP_CALL,
+                 BinaryBytecode.OP_RET,
+                 BinaryBytecode.OP_IRET,
+                 BinaryBytecode.OP_STI,
+                 BinaryBytecode.OP_HLT,
+                 BinaryBytecode.OP_SLEEP -> true;
+            default -> !isInlineOpcode(opcodeId);
+        };
+    }
+
+    private static boolean isInlineOpcode(int opcodeId) {
+        return switch (opcodeId) {
+            case BinaryBytecode.OP_NOP,
+                 BinaryBytecode.OP_MOV,
+                 BinaryBytecode.OP_ADD,
+                 BinaryBytecode.OP_SUB,
+                 BinaryBytecode.OP_MUL,
+                 BinaryBytecode.OP_DIV,
+                 BinaryBytecode.OP_MOD,
+                 BinaryBytecode.OP_INC,
+                 BinaryBytecode.OP_DEC,
+                 BinaryBytecode.OP_CMP,
+                 BinaryBytecode.OP_AND,
+                 BinaryBytecode.OP_OR,
+                 BinaryBytecode.OP_XOR,
+                 BinaryBytecode.OP_NOT,
+                 BinaryBytecode.OP_SHL,
+                 BinaryBytecode.OP_SHR,
+                 BinaryBytecode.OP_JMP,
+                 BinaryBytecode.OP_JZ,
+                 BinaryBytecode.OP_JNZ,
+                 BinaryBytecode.OP_JS,
+                 BinaryBytecode.OP_JNS,
+                 BinaryBytecode.OP_JL,
+                 BinaryBytecode.OP_JLE,
+                 BinaryBytecode.OP_JG,
+                 BinaryBytecode.OP_JGE,
+                 BinaryBytecode.OP_CALL,
+                 BinaryBytecode.OP_RET,
+                 BinaryBytecode.OP_PUSH,
+                 BinaryBytecode.OP_POP,
+                 BinaryBytecode.OP_IVEC,
+                 BinaryBytecode.OP_IRET,
+                 BinaryBytecode.OP_CLI,
+                 BinaryBytecode.OP_STI,
+                 BinaryBytecode.OP_SLEEP,
+                 BinaryBytecode.OP_TIME,
+                 BinaryBytecode.OP_RAND,
+                 BinaryBytecode.OP_INPAD,
+                 BinaryBytecode.OP_INAXIS,
+                 BinaryBytecode.OP_FBWIDTH,
+                 BinaryBytecode.OP_FBHEIGHT,
+                 BinaryBytecode.OP_FBMODE,
+                 BinaryBytecode.OP_FBSET,
+                 BinaryBytecode.OP_FBGET,
+                 BinaryBytecode.OP_FBCLR,
+                 BinaryBytecode.OP_FBRECT,
+                 BinaryBytecode.OP_FBLINE,
+                 BinaryBytecode.OP_FBLIT,
+                 BinaryBytecode.OP_FBSWAP,
+                 BinaryBytecode.OP_GFXSEL,
+                 BinaryBytecode.OP_GFXSTAT,
+                 BinaryBytecode.OP_GPUCLR,
+                 BinaryBytecode.OP_GPURECT,
+                 BinaryBytecode.OP_GPULINE,
+                 BinaryBytecode.OP_GPUCIRC,
+                 BinaryBytecode.OP_GPUTRI,
+                 BinaryBytecode.OP_GPUVRAM,
+                 BinaryBytecode.OP_GPUBLIT,
+                 BinaryBytecode.OP_GPUSWAP,
+                 BinaryBytecode.OP_GPUSYNC,
+                 BinaryBytecode.OP_APUSH,
+                 BinaryBytecode.OP_ABUFW,
+                 BinaryBytecode.OP_ACLR,
+                 BinaryBytecode.OP_ASTAT,
+                 BinaryBytecode.OP_ATONE,
+                 BinaryBytecode.OP_APLAY,
+                 BinaryBytecode.OP_HLT -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean canInstructionThrow(long word, int opcodeId, BinaryBytecode.ExtOperand[] ext) {
+        if (opcodeId == BinaryBytecode.OP_NOP
+                || opcodeId == BinaryBytecode.OP_CLI
+                || opcodeId == BinaryBytecode.OP_STI
+                || opcodeId == BinaryBytecode.OP_HLT) {
+            return false;
+        }
+        int opCount = BinaryBytecode.extractOpCount(word);
+        for (int i = 0; i < opCount; i++) {
+            int mode = BinaryBytecode.extractOpMode(word, i, ext);
+            if (mode != BinaryBytecode.MODE_REG && mode != BinaryBytecode.MODE_IMM) {
+                return true;
+            }
+            if (i == 0 && mode == BinaryBytecode.MODE_REG) {
+                int reg = BinaryBytecode.extractOpReg(word, 0, ext);
+                if (reg < BinaryBytecode.REG_A || reg > BinaryBytecode.REG_PC) {
+                    return true;
+                }
+            }
+        }
+        return switch (opcodeId) {
+            case BinaryBytecode.OP_MOV,
+                 BinaryBytecode.OP_ADD,
+                 BinaryBytecode.OP_SUB,
+                 BinaryBytecode.OP_MUL,
+                 BinaryBytecode.OP_CMP,
+                 BinaryBytecode.OP_AND,
+                 BinaryBytecode.OP_OR,
+                 BinaryBytecode.OP_XOR,
+                 BinaryBytecode.OP_SHL,
+                 BinaryBytecode.OP_SHR -> opCount != 2;
+            case BinaryBytecode.OP_INC,
+                 BinaryBytecode.OP_DEC,
+                 BinaryBytecode.OP_NOT,
+                 BinaryBytecode.OP_JMP,
+                 BinaryBytecode.OP_JZ,
+                 BinaryBytecode.OP_JNZ,
+                 BinaryBytecode.OP_JS,
+                 BinaryBytecode.OP_JNS,
+                 BinaryBytecode.OP_JL,
+                 BinaryBytecode.OP_JLE,
+                 BinaryBytecode.OP_JG,
+                 BinaryBytecode.OP_JGE -> opCount != 1;
+            default -> true;
+        };
+    }
+
     private static void emitInstruction(
             MethodVisitor mv,
             int curPc,
             int nextPc,
             long word,
-            int chunkStart,
-            int chunkEnd,
+            int[] groupChunks,
+            int[] chunkStarts,
+            int[] counts,
             int codeLen,
             BinaryBytecode.ExtOperand[] ext,
-            Label[] instLabels
+            Label[][] headerLabels,
+            Label nextInstLabel,
+            Label entryGuardsAndDispatch,
+            Label trampolineReturnPcLocal
     ) {
         int opcodeId = BinaryBytecode.extractOpcode(word);
         int opCount = BinaryBytecode.extractOpCount(word);
@@ -470,7 +1446,7 @@ public final class CpuJitCompiler implements Opcodes {
                 }
                 emitReadOperand(mv, word, 1, nextPc, ext);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_ADD -> {
                 if (opCount != 2) {
@@ -483,7 +1459,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP0);
                 mv.visitInsn(IADD);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_SUB -> {
                 if (opCount != 2) {
@@ -498,7 +1474,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP1);
                 mv.visitInsn(ISUB);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_MUL -> {
                 if (opCount != 2) {
@@ -511,7 +1487,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP0);
                 mv.visitInsn(IMUL);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_DIV -> {
                 if (opCount != 2) {
@@ -525,11 +1501,12 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitJumpInsn(IFNE, nonZero);
                 mv.visitMethodInsn(INVOKESTATIC, CPU_INTERNAL, "jitThrowDivZero", "()V", false);
                 mv.visitLabel(nonZero);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
                 emitReadOperand(mv, word, 0, nextPc, ext);
                 mv.visitVarInsn(ILOAD, L_TMP1);
                 mv.visitInsn(IDIV);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_MOD -> {
                 if (opCount != 2) {
@@ -543,11 +1520,12 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitJumpInsn(IFNE, nonZero);
                 mv.visitMethodInsn(INVOKESTATIC, CPU_INTERNAL, "jitThrowModZero", "()V", false);
                 mv.visitLabel(nonZero);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
                 emitReadOperand(mv, word, 0, nextPc, ext);
                 mv.visitVarInsn(ILOAD, L_TMP1);
                 mv.visitInsn(IREM);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_INC -> {
                 if (opCount != 1) {
@@ -558,7 +1536,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitInsn(ICONST_1);
                 mv.visitInsn(IADD);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_DEC -> {
                 if (opCount != 1) {
@@ -569,7 +1547,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitInsn(ICONST_1);
                 mv.visitInsn(ISUB);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_CMP -> {
                 if (opCount != 2) {
@@ -597,7 +1575,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP0);
                 mv.visitInsn(IAND);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_OR -> {
                 if (opCount != 2) {
@@ -610,7 +1588,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP0);
                 mv.visitInsn(IOR);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_XOR -> {
                 if (opCount != 2) {
@@ -623,7 +1601,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP0);
                 mv.visitInsn(IXOR);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_NOT -> {
                 if (opCount != 1) {
@@ -634,7 +1612,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitInsn(ICONST_M1);
                 mv.visitInsn(IXOR);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_SHL -> {
                 if (opCount != 2) {
@@ -649,7 +1627,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP1);
                 mv.visitInsn(ISHL);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_SHR -> {
                 if (opCount != 2) {
@@ -664,17 +1642,17 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP1);
                 mv.visitInsn(ISHR);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
-            case BinaryBytecode.OP_JMP -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.ALWAYS);
-            case BinaryBytecode.OP_JZ -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.Z);
-            case BinaryBytecode.OP_JNZ -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.NZ);
-            case BinaryBytecode.OP_JS -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.S);
-            case BinaryBytecode.OP_JNS -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.NS);
-            case BinaryBytecode.OP_JL -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.L);
-            case BinaryBytecode.OP_JLE -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.LE);
-            case BinaryBytecode.OP_JG -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.G);
-            case BinaryBytecode.OP_JGE -> emitJump(mv, word, opCount, nextPc, chunkStart, chunkEnd, codeLen, ext, instLabels, JumpCond.GE);
+            case BinaryBytecode.OP_JMP -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.ALWAYS);
+            case BinaryBytecode.OP_JZ -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.Z);
+            case BinaryBytecode.OP_JNZ -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.NZ);
+            case BinaryBytecode.OP_JS -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.S);
+            case BinaryBytecode.OP_JNS -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.NS);
+            case BinaryBytecode.OP_JL -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.L);
+            case BinaryBytecode.OP_JLE -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.LE);
+            case BinaryBytecode.OP_JG -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.G);
+            case BinaryBytecode.OP_JGE -> emitJump(mv, word, opCount, nextPc, groupChunks, chunkStarts, counts, codeLen, ext, headerLabels, nextInstLabel, entryGuardsAndDispatch, trampolineReturnPcLocal, JumpCond.GE);
             case BinaryBytecode.OP_CALL -> {
                 if (opCount != 1) {
                     emitThrowIllegalArg(mv, "CALL requires target");
@@ -687,11 +1665,14 @@ public final class CpuJitCompiler implements Opcodes {
                     mv.visitVarInsn(ALOAD, L_CPU);
                     pushConst(mv, nextPc);
                     mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitPushCall", "(I)V", false);
-                    if (target >= chunkStart && target < chunkEnd) {
-                        mv.visitJumpInsn(GOTO, instLabels[target - chunkStart]);
+                    int targetSlot = target < codeLen ? findGroupSlot(groupChunks, target >>> CHUNK_SHIFT) : -1;
+                    int targetOff = targetSlot >= 0 ? target - chunkStarts[targetSlot] : -1;
+                    if (targetSlot >= 0 && targetOff >= 0 && targetOff < counts[targetSlot]) {
+                        mv.visitJumpInsn(GOTO, headerLabels[targetSlot][targetOff]);
                     } else {
-                        emitSyncLocals(mv, target);
-                        emitReturnPackedConstPc(mv, target);
+                        pushConst(mv, target);
+                        mv.visitVarInsn(ISTORE, L_PC);
+                        mv.visitJumpInsn(GOTO, trampolineReturnPcLocal);
                     }
                 } else {
                     emitReadOperand(mv, word, 0, nextPc, ext);
@@ -701,16 +1682,14 @@ public final class CpuJitCompiler implements Opcodes {
                     mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitPushCall", "(I)V", false);
                     emitClampToCodeLen(mv, L_TMP0, codeLen);
                     mv.visitVarInsn(ISTORE, L_PC);
-                    emitSyncLocalsWithPcLocal(mv);
-                    emitReturnPackedLocalPc(mv);
+                    mv.visitJumpInsn(GOTO, entryGuardsAndDispatch);
                 }
             }
             case BinaryBytecode.OP_RET -> {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitExecRet", "()I", false);
                 mv.visitVarInsn(ISTORE, L_PC);
-                emitSyncLocalsWithPcLocal(mv);
-                emitReturnPackedLocalPc(mv);
+                mv.visitJumpInsn(GOTO, entryGuardsAndDispatch);
             }
             case BinaryBytecode.OP_PUSH -> {
                 if (opCount != 1) {
@@ -731,7 +1710,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitPopData", "()I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_IVEC -> {
                 if (opCount != 2) {
@@ -748,7 +1727,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitExecIvec", "(II)V", false);
             }
             case BinaryBytecode.OP_IRET -> {
-                emitSyncLocals(mv, nextPc);
+                emitSyncAll(mv, nextPc);
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitExecIret", "()I", false);
                 mv.visitVarInsn(ISTORE, L_PC);
@@ -771,15 +1750,14 @@ public final class CpuJitCompiler implements Opcodes {
                 }
                 emitReadOperand(mv, word, 0, nextPc, ext);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                Label noSleep = new Label();
                 mv.visitVarInsn(ILOAD, L_TMP0);
-                mv.visitJumpInsn(IFLE, noSleep);
+                mv.visitJumpInsn(IFLE, nextInstLabel);
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitVarInsn(ILOAD, L_TMP0);
                 mv.visitFieldInsn(PUTFIELD, CPU_INTERNAL, "sleepTicksRemaining", "I");
-                emitSyncLocals(mv, nextPc);
-                emitReturnPackedConstPc(mv, nextPc);
-                mv.visitLabel(noSleep);
+                pushConst(mv, nextPc);
+                mv.visitVarInsn(ISTORE, L_PC);
+                mv.visitJumpInsn(GOTO, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_TIME -> {
                 if (opCount != 1) {
@@ -789,7 +1767,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitReadTime", "()I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_RAND -> {
                 if (opCount != 2) {
@@ -802,7 +1780,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP1);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitNextRand", "(I)I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_INPAD -> {
                 if (opCount < 1 || opCount > 2) {
@@ -820,7 +1798,7 @@ public final class CpuJitCompiler implements Opcodes {
                 }
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "getPadState", "(I)I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_INAXIS -> {
                 if (opCount != 3) {
@@ -836,7 +1814,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP2);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "getPadAxis", "(II)I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_FBWIDTH -> {
                 if (opCount != 1) {
@@ -845,7 +1823,7 @@ public final class CpuJitCompiler implements Opcodes {
                 }
                 mv.visitIntInsn(SIPUSH, VirtualCpu.FB_WIDTH);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_FBHEIGHT -> {
                 if (opCount != 1) {
@@ -854,7 +1832,7 @@ public final class CpuJitCompiler implements Opcodes {
                 }
                 mv.visitIntInsn(SIPUSH, VirtualCpu.FB_HEIGHT);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_FBMODE -> {
                 if (opCount != 1) {
@@ -893,7 +1871,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ILOAD, L_TMP2);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitFbGet", "(II)I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_FBCLR -> {
                 if (opCount != 1) {
@@ -905,6 +1883,8 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitVarInsn(ILOAD, L_TMP0);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitFbClr", "(I)V", false);
+                mv.visitVarInsn(ILOAD, L_EXECUTED);
+                mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
             }
             case BinaryBytecode.OP_FBRECT -> {
                 if (opCount != 5) {
@@ -912,6 +1892,7 @@ public final class CpuJitCompiler implements Opcodes {
                     return;
                 }
                 emitCall5IntCpu(mv, word, nextPc, ext, "jitFbRect");
+                emitAdvancePeriodicCheck(mv, 64);
             }
             case BinaryBytecode.OP_FBLINE -> {
                 if (opCount != 5) {
@@ -919,6 +1900,7 @@ public final class CpuJitCompiler implements Opcodes {
                     return;
                 }
                 emitCall5IntCpu(mv, word, nextPc, ext, "jitFbLine");
+                emitAdvancePeriodicCheck(mv, 64);
             }
             case BinaryBytecode.OP_FBLIT -> {
                 if (opCount != 5) {
@@ -926,10 +1908,13 @@ public final class CpuJitCompiler implements Opcodes {
                     return;
                 }
                 emitCall5IntCpu(mv, word, nextPc, ext, "jitFbLit");
+                emitAdvancePeriodicCheck(mv, 64);
             }
             case BinaryBytecode.OP_FBSWAP -> {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitFbSwap", "()V", false);
+                mv.visitVarInsn(ILOAD, L_EXECUTED);
+                mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
             }
             case BinaryBytecode.OP_GFXSEL -> {
                 if (opCount != 1) {
@@ -961,7 +1946,7 @@ public final class CpuJitCompiler implements Opcodes {
                 }
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGfxStat", "(I)I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_GPUCLR -> {
                 if (opCount != 1) {
@@ -1049,6 +2034,8 @@ public final class CpuJitCompiler implements Opcodes {
             case BinaryBytecode.OP_GPUSWAP -> {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuSwap", "()V", false);
+                mv.visitVarInsn(ILOAD, L_EXECUTED);
+                mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
             }
             case BinaryBytecode.OP_GPUSYNC -> {
                 mv.visitVarInsn(ALOAD, L_CPU);
@@ -1091,7 +2078,7 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitAStat", "()I", false);
                 mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
             }
             case BinaryBytecode.OP_ATONE -> {
                 if (opCount != 2) {
@@ -1112,22 +2099,23 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitAPlay", "()V", false);
             }
             case BinaryBytecode.OP_HLT -> {
-                emitSyncLocals(mv, nextPc);
+                emitSyncAll(mv, nextPc);
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitExecHlt", "()V", false);
                 emitReturnPackedConstPc(mv, nextPc);
             }
             default -> {
-                // Tier 3 complex/IO instructions: sync locals, call jitExecComplex(word, curPc), reload & handle control change
-                emitSyncLocals(mv, nextPc);
+                // Tier 3 complex/IO instructions: sync all CPU fields, call jitExecComplex, reload & check control flow
+                emitSyncAll(mv, nextPc);
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitLdcInsn(word);
                 pushConst(mv, curPc);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitExecComplex", "(JI)V", false);
                 emitReloadLocals(mv);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "ram", "[I");
+                mv.visitVarInsn(ASTORE, L_RAM);
 
-                // If state != RUNNING || cpu.pc != nextPc || cpu.sleepTicksRemaining > 0 || cpu.jitProgram == null -> return cpu.pc
-                Label stayInChunk = new Label();
                 Label leaveChunk = new Label();
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "state", STATE_DESC);
@@ -1144,18 +2132,17 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitJumpInsn(IFGT, leaveChunk);
 
                 mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "jitProgram", "L" + PROGRAM_INTERNAL + ";");
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "jitProgram", PROGRAM_DESC);
                 mv.visitJumpInsn(IFNULL, leaveChunk);
 
-                mv.visitJumpInsn(GOTO, stayInChunk);
+                mv.visitJumpInsn(GOTO, nextInstLabel);
 
                 mv.visitLabel(leaveChunk);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "pc", "I");
                 mv.visitVarInsn(ISTORE, L_PC);
                 emitReturnPackedLocalPc(mv);
-
-                mv.visitLabel(stayInChunk);
             }
         }
     }
@@ -1169,63 +2156,64 @@ public final class CpuJitCompiler implements Opcodes {
             long word,
             int opCount,
             int nextPc,
-            int chunkStart,
-            int chunkEnd,
+            int[] groupChunks,
+            int[] chunkStarts,
+            int[] counts,
             int codeLen,
             BinaryBytecode.ExtOperand[] ext,
-            Label[] instLabels,
+            Label[][] headerLabels,
+            Label nextInstLabel,
+            Label entryGuardsAndDispatch,
+            Label trampolineReturnPcLocal,
             JumpCond cond
     ) {
-        Label skipJump = new Label();
         switch (cond) {
             case ALWAYS -> {}
             case Z -> {
                 mv.visitVarInsn(ILOAD, L_FLAGZ);
-                mv.visitJumpInsn(IFEQ, skipJump);
+                mv.visitJumpInsn(IFEQ, nextInstLabel);
             }
             case NZ -> {
                 mv.visitVarInsn(ILOAD, L_FLAGZ);
-                mv.visitJumpInsn(IFNE, skipJump);
+                mv.visitJumpInsn(IFNE, nextInstLabel);
             }
             case S -> {
                 mv.visitVarInsn(ILOAD, L_FLAGS);
-                mv.visitJumpInsn(IFEQ, skipJump);
+                mv.visitJumpInsn(IFEQ, nextInstLabel);
             }
             case NS -> {
                 mv.visitVarInsn(ILOAD, L_FLAGS);
-                mv.visitJumpInsn(IFNE, skipJump);
+                mv.visitJumpInsn(IFNE, nextInstLabel);
             }
             case L -> { // flagS && !flagZ
                 mv.visitVarInsn(ILOAD, L_FLAGS);
-                mv.visitJumpInsn(IFEQ, skipJump);
+                mv.visitJumpInsn(IFEQ, nextInstLabel);
                 mv.visitVarInsn(ILOAD, L_FLAGZ);
-                mv.visitJumpInsn(IFNE, skipJump);
+                mv.visitJumpInsn(IFNE, nextInstLabel);
             }
             case LE -> { // flagS || flagZ
                 Label taken = new Label();
                 mv.visitVarInsn(ILOAD, L_FLAGS);
                 mv.visitJumpInsn(IFNE, taken);
                 mv.visitVarInsn(ILOAD, L_FLAGZ);
-                mv.visitJumpInsn(IFEQ, skipJump);
+                mv.visitJumpInsn(IFEQ, nextInstLabel);
                 mv.visitLabel(taken);
+                mv.visitFrame(F_SAME, 0, null, 0, null);
             }
             case G -> { // !flagS && !flagZ
                 mv.visitVarInsn(ILOAD, L_FLAGS);
-                mv.visitJumpInsn(IFNE, skipJump);
+                mv.visitJumpInsn(IFNE, nextInstLabel);
                 mv.visitVarInsn(ILOAD, L_FLAGZ);
-                mv.visitJumpInsn(IFNE, skipJump);
+                mv.visitJumpInsn(IFNE, nextInstLabel);
             }
             case GE -> { // !flagS
                 mv.visitVarInsn(ILOAD, L_FLAGS);
-                mv.visitJumpInsn(IFNE, skipJump);
+                mv.visitJumpInsn(IFNE, nextInstLabel);
             }
         }
 
         if (opCount != 1) {
             emitThrowIllegalArg(mv, "Jump requires target");
-            if (cond != JumpCond.ALWAYS) {
-                mv.visitLabel(skipJump);
-            }
             return;
         }
 
@@ -1233,28 +2221,25 @@ public final class CpuJitCompiler implements Opcodes {
         if (mode == BinaryBytecode.MODE_IMM) {
             int rawTarget = BinaryBytecode.extractOpImm(word, 0, ext);
             int target = Math.max(0, Math.min(rawTarget, codeLen));
-            if (target >= chunkStart && target < chunkEnd) {
-                mv.visitJumpInsn(GOTO, instLabels[target - chunkStart]);
+            int targetSlot = target < codeLen ? findGroupSlot(groupChunks, target >>> CHUNK_SHIFT) : -1;
+            int targetOff = targetSlot >= 0 ? target - chunkStarts[targetSlot] : -1;
+            if (targetSlot >= 0 && targetOff >= 0 && targetOff < counts[targetSlot]) {
+                mv.visitJumpInsn(GOTO, headerLabels[targetSlot][targetOff]);
             } else {
-                emitSyncLocals(mv, target);
-                emitReturnPackedConstPc(mv, target);
+                pushConst(mv, target);
+                mv.visitVarInsn(ISTORE, L_PC);
+                mv.visitJumpInsn(GOTO, trampolineReturnPcLocal);
             }
         } else {
             emitReadOperand(mv, word, 0, nextPc, ext);
             mv.visitVarInsn(ISTORE, L_TMP0);
             emitClampToCodeLen(mv, L_TMP0, codeLen);
             mv.visitVarInsn(ISTORE, L_PC);
-            emitSyncLocalsWithPcLocal(mv);
-            emitReturnPackedLocalPc(mv);
-        }
-
-        if (cond != JumpCond.ALWAYS) {
-            mv.visitLabel(skipJump);
+            mv.visitJumpInsn(GOTO, entryGuardsAndDispatch);
         }
     }
 
     private static void emitClampToCodeLen(MethodVisitor mv, int valLocal, int codeLen) {
-        // Math.max(0, Math.min(val, codeLen))
         mv.visitInsn(ICONST_0);
         mv.visitVarInsn(ILOAD, valLocal);
         pushConst(mv, codeLen);
@@ -1287,7 +2272,7 @@ public final class CpuJitCompiler implements Opcodes {
         int count = BinaryBytecode.extractOpCount(word);
         if (idx >= count) {
             emitThrowIllegalArg(mv, "Missing operand " + idx);
-            mv.visitInsn(ICONST_0); // unreachable placeholder for verifier
+            mv.visitInsn(ICONST_0);
             return;
         }
         int mode = BinaryBytecode.extractOpMode(word, idx, ext);
@@ -1328,7 +2313,8 @@ public final class CpuJitCompiler implements Opcodes {
             int valLocal,
             int nextPc,
             BinaryBytecode.ExtOperand[] ext,
-            boolean updateFlags
+            boolean updateFlags,
+            Label trampolineReturnPcLocal
     ) {
         int count = BinaryBytecode.extractOpCount(word);
         if (idx >= count) {
@@ -1364,8 +2350,7 @@ public final class CpuJitCompiler implements Opcodes {
                         if (updateFlags) {
                             emitUpdateFlagsFromLocal(mv, valLocal);
                         }
-                        emitSyncLocalsWithPcLocal(mv);
-                        emitReturnPackedLocalPc(mv);
+                        mv.visitJumpInsn(GOTO, trampolineReturnPcLocal);
                         return;
                     }
                     default -> {
@@ -1424,16 +2409,15 @@ public final class CpuJitCompiler implements Opcodes {
     }
 
     private static void emitUpdateFlagsFromLocal(MethodVisitor mv, int valLocal) {
-        // flagZ = (val == 0)
-        Label zFalse = new Label();
-        Label zEnd = new Label();
+        // Branchless flagZ = ((val | -val) >>> 31) ^ 1
         mv.visitVarInsn(ILOAD, valLocal);
-        mv.visitJumpInsn(IFNE, zFalse);
+        mv.visitVarInsn(ILOAD, valLocal);
+        mv.visitInsn(INEG);
+        mv.visitInsn(IOR);
+        mv.visitIntInsn(BIPUSH, 31);
+        mv.visitInsn(IUSHR);
         mv.visitInsn(ICONST_1);
-        mv.visitJumpInsn(GOTO, zEnd);
-        mv.visitLabel(zFalse);
-        mv.visitInsn(ICONST_0);
-        mv.visitLabel(zEnd);
+        mv.visitInsn(IXOR);
         mv.visitVarInsn(ISTORE, L_FLAGZ);
 
         // flagS = (val >>> 31)
@@ -1467,23 +2451,9 @@ public final class CpuJitCompiler implements Opcodes {
         mv.visitVarInsn(ALOAD, L_CPU);
         mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "flagS", "Z");
         mv.visitVarInsn(ISTORE, L_FLAGS);
-
-        mv.visitVarInsn(ALOAD, L_CPU);
-        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "cycles", "I");
-        mv.visitVarInsn(ISTORE, L_CYCLES);
-
-        mv.visitVarInsn(ALOAD, L_CPU);
-        mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "ram", "[I");
-        mv.visitVarInsn(ASTORE, L_RAM);
     }
 
-    private static void emitSyncLocals(MethodVisitor mv, int constPc) {
-        pushConst(mv, constPc);
-        mv.visitVarInsn(ISTORE, L_PC);
-        emitSyncLocalsWithPcLocal(mv);
-    }
-
-    private static void emitSyncLocalsWithPcLocal(MethodVisitor mv) {
+    private static void emitSyncRegFlags(MethodVisitor mv) {
         mv.visitVarInsn(ALOAD, L_CPU);
         mv.visitVarInsn(ILOAD, L_REGA);
         mv.visitFieldInsn(PUTFIELD, CPU_INTERNAL, "regA", "I");
@@ -1507,10 +2477,16 @@ public final class CpuJitCompiler implements Opcodes {
         mv.visitVarInsn(ALOAD, L_CPU);
         mv.visitVarInsn(ILOAD, L_FLAGS);
         mv.visitFieldInsn(PUTFIELD, CPU_INTERNAL, "flagS", "Z");
+    }
 
-        mv.visitVarInsn(ALOAD, L_CPU);
-        mv.visitVarInsn(ILOAD, L_CYCLES);
-        mv.visitFieldInsn(PUTFIELD, CPU_INTERNAL, "cycles", "I");
+    private static void emitSyncAll(MethodVisitor mv, int constPc) {
+        pushConst(mv, constPc);
+        mv.visitVarInsn(ISTORE, L_PC);
+        emitSyncAllWithPcLocal(mv);
+    }
+
+    private static void emitSyncAllWithPcLocal(MethodVisitor mv) {
+        emitSyncRegFlags(mv);
 
         mv.visitVarInsn(ALOAD, L_CPU);
         mv.visitVarInsn(ILOAD, L_PC);
@@ -1541,6 +2517,13 @@ public final class CpuJitCompiler implements Opcodes {
         mv.visitInsn(LAND);
         mv.visitInsn(LOR);
         mv.visitInsn(LRETURN);
+    }
+
+    private static void emitAdvancePeriodicCheck(MethodVisitor mv, int weight) {
+        mv.visitVarInsn(ILOAD, L_NEXT_PERIODIC);
+        pushConst(mv, weight);
+        mv.visitInsn(ISUB);
+        mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
     }
 
     private static void emitThrowIllegalArg(MethodVisitor mv, String msg) {

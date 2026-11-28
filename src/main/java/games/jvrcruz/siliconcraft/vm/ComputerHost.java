@@ -39,7 +39,7 @@ public interface ComputerHost {
     default int tickAsyncGpu() {
         VirtualGpu gpu = getGpu();
         if (gpu != null && gpu.hasPendingWork()) {
-            return gpu.tick(gpu.getBatchBudget());
+            return gpu.tick(gpu.getBatchBudget(), 1_000_000L);
         }
         return 0;
     }

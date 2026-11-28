@@ -5,7 +5,6 @@ on:
     branches: [master]
     paths:
       - 'docs/**'
-      - 'website/**'
       - 'scripts/docs_site.py'
       - 'scripts/test_docs_site.py'
       - 'gradle.properties'
@@ -13,7 +12,6 @@ on:
   pull_request:
     paths:
       - 'docs/**'
-      - 'website/**'
       - 'scripts/docs_site.py'
       - 'scripts/test_docs_site.py'
       - 'gradle.properties'
@@ -36,8 +34,8 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: website/requirements.txt
-      - run: python -m pip install -r website/requirements.txt
+          cache-dependency-path: docs/requirements.txt
+      - run: python -m pip install -r docs/requirements.txt
       - name: Validate release snapshots and versioning tools
         run: |
           python scripts/docs_site.py check

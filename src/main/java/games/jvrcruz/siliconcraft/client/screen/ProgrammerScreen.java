@@ -55,14 +55,16 @@ public class ProgrammerScreen extends BaseMachineScreen<ProgrammerMenu> {
         // Burn button
         burnButton = Button.builder(Component.literal("⚡ Write"), b -> {
             if (selectedProgram != null && selectedProgram.bytecode().length > 0) {
-                if (games.jvrcruz.siliconcraft.network.LargePayloadCodec.compressByteArray(selectedProgram.bytecode()).length
-                        > games.jvrcruz.siliconcraft.network.LargePayloadCodec.MAX_WIRE_BYTES - 1024) {
+                int wireSize = games.jvrcruz.siliconcraft.network.LargePayloadCodec.compressByteArray(selectedProgram.bytecode()).length
+                        + games.jvrcruz.siliconcraft.network.LargePayloadCodec.compressByteArray(selectedProgram.romfs()).length;
+                if (wireSize > games.jvrcruz.siliconcraft.network.LargePayloadCodec.MAX_WIRE_BYTES - 1024) {
                     statusText = "Program too large!";
                     return;
                 }
                 PacketDistributor.sendToServer(new ProgrammerPacket(
                         menu.getBlockEntity().getBlockPos(),
-                        selectedProgram.bytecode()
+                        selectedProgram.bytecode(),
+                        selectedProgram.romfs()
                 ));
                 statusText = "Programmed " + selectedProgram.name();
             }
@@ -332,6 +334,11 @@ public class ProgrammerScreen extends BaseMachineScreen<ProgrammerMenu> {
                 int byteCount = entry.bytecode().length;
                 tooltip.add(Component.literal("Size: ").withStyle(ChatFormatting.GRAY)
                         .append(Component.literal(instrCount + " instructions (" + formatByteSize(byteCount) + ")").withStyle(ChatFormatting.YELLOW)));
+                if (entry.hasRomfs()) {
+                    tooltip.add(Component.literal("ROMFS: ").withStyle(ChatFormatting.GRAY)
+                            .append(Component.literal(entry.getRomfsEntryCount() + " files (" + formatByteSize(entry.romfs().length) + ")")
+                                    .withStyle(ChatFormatting.GREEN)));
+                }
 
                 // Required Instructions
                 List<String> req = entry.requiredInstructions();

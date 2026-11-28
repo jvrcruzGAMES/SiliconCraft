@@ -183,7 +183,8 @@ public class SocManufacturerBlockEntity extends BaseMachineBlockEntity {
                         romData.bytecode(),
                         false,
                         storageCap,
-                        gpuData
+                        gpuData,
+                        romData.romfs()
                 ));
 
                 ItemStack out = itemHandler.getStackInSlot(8);

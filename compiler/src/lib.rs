@@ -8,6 +8,7 @@ pub mod lexer;
 pub mod library;
 pub mod parser;
 pub mod project;
+pub mod romfs;
 pub mod sc;
 pub mod token;
 pub mod validator;
@@ -21,9 +22,11 @@ use codegen::CodeGenerator;
 use lexer::Lexer;
 use parser::Parser;
 use project::{
-    collect_directory_files, discover_entrypoint, expand_assembly_includes, is_assembly_path,
-    is_n1_path, normalize_path, resolve_and_merge_project,
+    collect_directory_assets, collect_directory_files, collect_mount_dir, collect_single_asset,
+    discover_entrypoint, expand_assembly_includes, is_assembly_path, is_n1_path, normalize_path,
+    resolve_and_merge_project,
 };
+use romfs::encode_romfs;
 use sc::{normalize_sc_name, ScPackage};
 use validator::get_required_instructions;
 
@@ -33,12 +36,28 @@ pub struct BuildOutput {
     pub assembly: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BuildOptions {
     pub entrypoint: Option<String>,
     pub include_dirs: Vec<PathBuf>,
     pub output_name: Option<String>,
     pub target: Option<String>,
+    pub romfs_dirs: Vec<(PathBuf, Option<String>)>,
+    pub romfs_files: Vec<(PathBuf, Option<String>)>,
+}
+
+fn build_romfs_bytes(project_root: Option<&Path>, options: &BuildOptions) -> Result<Vec<u8>, Vec<String>> {
+    let mut assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    if let Some(root) = project_root {
+        collect_directory_assets(root, None, &mut assets).map_err(|e| vec![e])?;
+    }
+    for (dir, prefix) in &options.romfs_dirs {
+        collect_mount_dir(dir, prefix.as_deref(), &mut assets).map_err(|e| vec![e])?;
+    }
+    for (file, mount) in &options.romfs_files {
+        collect_single_asset(file, mount.as_deref(), &mut assets).map_err(|e| vec![e])?;
+    }
+    encode_romfs(&assets).map_err(|e| vec![e])
 }
 
 pub fn compile_n2_source(source: &str, file_name: &str, package_name: &str) -> Result<BuildOutput, Vec<String>> {
@@ -93,6 +112,7 @@ pub fn compile_n2_source(source: &str, file_name: &str, package_name: &str) -> R
         arch: "N2".to_string(),
         required_instructions: req,
         bytecode: asm.bytecode,
+        romfs: Vec::new(),
         include_metadata: true,
     };
 
@@ -154,6 +174,7 @@ pub fn compile_project_map(
         if !asm.success {
             return Err(asm.errors);
         }
+        let romfs = build_romfs_bytes(None, options)?;
         let name = options
             .output_name
             .as_deref()
@@ -164,6 +185,7 @@ pub fn compile_project_map(
             arch: "ASM".to_string(),
             required_instructions: asm.required_instructions,
             bytecode: asm.bytecode,
+            romfs,
             include_metadata: true,
         };
         return Ok(BuildOutput { package, assembly });
@@ -191,6 +213,7 @@ pub fn compile_project_map(
     req.extend(get_required_instructions(&assembly));
     req.extend(asm.required_instructions);
 
+    let romfs = build_romfs_bytes(None, options)?;
     let name = options
         .output_name
         .as_deref()
@@ -201,6 +224,7 @@ pub fn compile_project_map(
         arch: "N2".to_string(),
         required_instructions: req,
         bytecode: asm.bytecode,
+        romfs,
         include_metadata: true,
     };
 
@@ -227,7 +251,9 @@ pub fn compile_path(input: &Path, options: &BuildOptions) -> Result<BuildOutput,
         let mut dir_opts = options.clone();
         dir_opts.include_dirs.insert(0, input.to_path_buf());
         dir_opts.output_name = Some(pkg_name);
-        return compile_project_map(files, &dir_opts);
+        let mut out = compile_project_map(files, &dir_opts)?;
+        out.package.romfs = build_romfs_bytes(Some(input), options)?;
+        return Ok(out);
     }
 
     let file_str = input.to_string_lossy().to_string();
@@ -288,7 +314,9 @@ pub fn compile_path(input: &Path, options: &BuildOptions) -> Result<BuildOutput,
         return compile_project_map(files, &opts);
     }
 
-    compile_n2_source(&source, &file_name, &pkg_name)
+    let mut out = compile_n2_source(&source, &file_name, &pkg_name)?;
+    out.package.romfs = build_romfs_bytes(None, options)?;
+    Ok(out)
 }
 
 pub fn init_project(dir: &Path, project_name: &str) -> Result<(), String> {

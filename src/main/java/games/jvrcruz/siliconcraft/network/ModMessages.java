@@ -19,7 +19,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 public class ModMessages {
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar(Siliconcraft.MODID).versioned("1.5.0");
+        PayloadRegistrar registrar = event.registrar(Siliconcraft.MODID).versioned("1.6.0");
         PayloadRegistrar networkRegistrar = registrar.executesOn(HandlerThread.NETWORK);
         CreatePeripherals.registerPayloads(registrar);
 
@@ -207,7 +207,7 @@ public class ModMessages {
             if (player != null && player.level().isLoaded(packet.pos())) {
                 BlockEntity be = player.level().getBlockEntity(packet.pos());
                 if (be instanceof ProgrammerBlockEntity progBe) {
-                    progBe.burnProgram(packet.bytecode());
+                    progBe.burnProgram(packet.bytecode(), packet.romfs());
                 }
             }
         });

@@ -32,7 +32,8 @@ public record SyncProgramsPacket(boolean append, List<ProgramEntry> programs) im
 
         long estimatedBytes = 0;
         for (ProgramEntry entry : programs) {
-            estimatedBytes += entry.name().length() + entry.archName().length() + 64L + entry.bytecode().length;
+            estimatedBytes += entry.name().length() + entry.archName().length() + 64L
+                    + entry.bytecode().length + entry.romfs().length;
         }
         if (estimatedBytes <= 200_000L
                 || LargePayloadCodec.compressProgramList(programs).length <= LargePayloadCodec.SYNC_BATCH_TARGET_BYTES) {

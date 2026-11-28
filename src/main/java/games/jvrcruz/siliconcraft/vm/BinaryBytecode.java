@@ -131,7 +131,17 @@ public final class BinaryBytecode {
     public static final int OP_GPUBLIT = 110;
     public static final int OP_GPUSWAP = 111;
     public static final int OP_GPUSYNC = 112;
-    public static final int MAX_OPCODE_ID = 112;
+    public static final int OP_RFSCOUNT = 113;
+    public static final int OP_RFSOPEN = 114;
+    public static final int OP_RFSSIZE = 115;
+    public static final int OP_RFSNAME = 116;
+    public static final int OP_RFSREAD = 117;
+    public static final int OP_GSPRITE = 118;
+    public static final int OP_G2D = 119;
+    public static final int OP_G3D = 120;
+    public static final int OP_GMATH = 121;
+    public static final int OP_GFRAME = 122;
+    public static final int MAX_OPCODE_ID = 122;
 
     // 64-bit instruction formats
     public static final int FMT_0 = 0; // Inline <=2 ops, <=1 imm32 + aux
@@ -273,6 +283,16 @@ public final class BinaryBytecode {
         register("GPUBLIT", OP_GPUBLIT);
         register("GPUSWAP", OP_GPUSWAP);
         register("GPUSYNC", OP_GPUSYNC);
+        register("RFSCOUNT", OP_RFSCOUNT);
+        register("RFSOPEN", OP_RFSOPEN);
+        register("RFSSIZE", OP_RFSSIZE);
+        register("RFSNAME", OP_RFSNAME);
+        register("RFSREAD", OP_RFSREAD);
+        register("GSPRITE", OP_GSPRITE);
+        register("G2D", OP_G2D);
+        register("G3D", OP_G3D);
+        register("GMATH", OP_GMATH);
+        register("GFRAME", OP_GFRAME);
 
         // Aliases
         OPCODE_MAP.put("SETTIMER", OP_TIMER);

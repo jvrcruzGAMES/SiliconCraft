@@ -57,12 +57,16 @@ OPTIONS:
     -I, --include <DIR>     Add module/include search directory (repeatable)
     -n, --name <NAME>       Override program display name embedded in the .sc package
     -t, --target <TARGET>   Force target mode: auto (default), n2, or asm
+        --romfs <DIR[:PFX]> Bundle directory files into romfs (optionally under PFX/)
+        --asset <FILE[:MNT]> Bundle single file into romfs (optionally at MNT)
         --emit-asm <FILE>   Write intermediate un-assembled N2 assembly to <FILE>
         --emit-bytecode <F> Write raw 64-bit SCBC binary bytecode (.o) to <F>
         --no-metadata       Omit the optional binary metadata section from .sc
         --check             Compile and validate without writing .sc output
     -q, --quiet             Suppress status output on success
 ```
+
+When compiling a project directory (`scc my_game -o build/my_game.sc`), `scc` also automatically bundles non-source asset files in that folder (textures, spritesheets, `.obj` models, text/data files) into `romfs` using relative paths, while skipping `.n2`/`.n`/`.asm`/`.s`/`.sc`/`.o`, `Makefile`, `CMakeLists.txt`, `README*`, hidden files, and `build`/`target`/`CMakeFiles` directories.
 
 ## Building with Make
 
@@ -137,18 +141,20 @@ cmake --build build
 
 ## `.sc` Binary Format & In-Game Upload
 
-`.sc` files use the little-endian sectioned binary **`SCPK` v3** container with up to three binary sections (two mandatory, one optional):
+`.sc` files use the little-endian sectioned binary **`SCPK` v3** container with up to four binary sections (two mandatory, two optional):
 
 1. **`manifest` (`0x0001`, mandatory, must be first section at offset `0`)**:
-   - 12-byte header (`"SCPK"`, `version = 3` (`u16`), `flags` (`u16`, bit `0x0001` set when `metadata` is present), `section_count` (`u16`: `2` or `3`), `reserved` (`u16`)) followed by `section_count` × 12-byte section descriptors `(id: u16, flags: u16, offset: u32, size: u32)` pointing to every section in the binary.
+   - 12-byte header (`"SCPK"`, `version = 3` (`u16`), `flags` (`u16`: bit `0x0001` set when `metadata` is present, bit `0x0002` set when `romfs` is present), `section_count` (`u16`: `2..4`), `reserved` (`u16`)) followed by `section_count` × 12-byte section descriptors `(id: u16, flags: u16, offset: u32, size: u32)` pointing to every section in the binary.
 2. **`metadata` (`0x0002`, optional, omitted with `--no-metadata`)**:
    - Binary metadata header (`meta_version = 1` (`u16`), `meta_flags` (`u16`), `instr_count` (`u32`)), length-prefixed UTF-8 `name`, `target` (`"n2"` / `"asm"`), and `arch` (`"N2"` / `"ASM"`), plus deduplicated `required_instructions` opcode IDs (`u16[]`). When omitted, `ScProjectFile` / `scc info` derive required opcode IDs directly from `program`.
 3. **`program` (`0x0003`, mandatory)**:
    - Executable **`SCBC` v1** binary image: magic `"SCBC"` (4B), version `1` (`u16`), 64-bit (`u64`) fixed-width machine instruction words (opcode `[63..56]`, format `[55..52]`, flags `[51..48]`, operands `[47..0]`), `.rodata` string table, `.ext` extended operand table (for 3+ operand or 32-bit multi-immediate instructions), and `.data` static RAM segments (`ORG` / `DB` / `DW` / `DL` / `INCBIN`).
+4. **`romfs` (`0x0004`, optional, populated by `--romfs`, `--asset`, or project asset bundling)**:
+   - Read-only **`ROMF` v1** filesystem image: 16-byte header (`"ROMF"`, `version = 1` (`u16`), `flags = 0` (`u16`), `entry_count` (`u32`), `data_offset` (`u32`)), lexicographically sorted `16`-byte directory entries `(path_offset: u32, path_len: u16, entry_flags: u16, payload_offset: u32, payload_size: u32)`, UTF-8 path string table, and contiguous read-only file payloads.
 
-Inspect any `.sc` binary and its section directory from your terminal with `scc info build/my_program.sc`, or emit a raw `SCBC` binary object file (`.o`) directly with `--emit-bytecode out.o`.
+Inspect any `.sc` binary, its section directory, and bundled `romfs` entries from your terminal with `scc info build/my_program.sc`, or emit a raw `SCBC` binary object file (`.o`) directly with `--emit-bytecode out.o`.
 
-In Minecraft, place a **Project Manager** block, click **+ Add .sc** to upload your `.sc` package (chunked upload handles large programs automatically), then insert a **ROM Chip** or **Storage Drive** (Flash / NVMe) into a **Programmer** block to write it onto hardware.
+In Minecraft, place a **Project Manager** block, click **+ Add .sc** to upload your `.sc` package (chunked upload handles large programs and `romfs` payloads automatically), then insert a **ROM Chip** or **Storage Drive** (Flash / NVMe) into a **Programmer** block to write it onto hardware.
 
 ## Running Compiler Tests
 

@@ -294,21 +294,43 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
         }
     }
 
-    @Override
-    public void mouseMoved(double mouseX, double mouseY) {
-        this.lastMouseX = mouseX;
-        this.lastMouseY = mouseY;
-        super.mouseMoved(mouseX, mouseY);
-        clearUnhoveredButtonFocus(mouseX, mouseY);
+    private int lastSentMouseCrtX = -1;
+    private int lastSentMouseCrtY = -1;
+
+    private void sendMouseMoveIfInsideCrt(double mouseX, double mouseY) {
         if (!hasControllerCursor() && menu.getCpuState() == VirtualCpu.State.RUNNING.ordinal()) {
             double relX = (mouseX - (this.leftPos + 8)) / 240.0;
             double relY = (mouseY - (this.topPos + 7)) / 135.0;
             int crtX = (int) Math.floor(relX * VirtualCpu.FB_WIDTH);
             int crtY = (int) Math.floor(relY * VirtualCpu.FB_HEIGHT);
             if (crtX >= 0 && crtX < VirtualCpu.FB_WIDTH && crtY >= 0 && crtY < VirtualCpu.FB_HEIGHT) {
-                PacketDistributor.sendToServer(new ComputerInputPacket(menu.getBlockEntity().getBlockPos(), 1, crtX, crtY, 0));
+                if (crtX != lastSentMouseCrtX || crtY != lastSentMouseCrtY) {
+                    lastSentMouseCrtX = crtX;
+                    lastSentMouseCrtY = crtY;
+                    PacketDistributor.sendToServer(new ComputerInputPacket(menu.getBlockEntity().getBlockPos(), 1, crtX, crtY, 0));
+                }
+                return;
             }
         }
+        lastSentMouseCrtX = -1;
+        lastSentMouseCrtY = -1;
+    }
+
+    @Override
+    public void mouseMoved(double mouseX, double mouseY) {
+        this.lastMouseX = mouseX;
+        this.lastMouseY = mouseY;
+        super.mouseMoved(mouseX, mouseY);
+        clearUnhoveredButtonFocus(mouseX, mouseY);
+        sendMouseMoveIfInsideCrt(mouseX, mouseY);
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        this.lastMouseX = mouseX;
+        this.lastMouseY = mouseY;
+        sendMouseMoveIfInsideCrt(mouseX, mouseY);
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
     }
 
     @Override
@@ -432,6 +454,8 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
     }
 
     private void releasePadState() {
+        lastSentMouseCrtX = -1;
+        lastSentMouseCrtY = -1;
         if (!lastSentPadState.equals(GamepadState.NEUTRAL)) {
             PacketDistributor.sendToServer(new GamepadInputPacket(menu.getBlockEntity().getBlockPos(), GamepadState.NEUTRAL));
             lastSentPadState = GamepadState.NEUTRAL;

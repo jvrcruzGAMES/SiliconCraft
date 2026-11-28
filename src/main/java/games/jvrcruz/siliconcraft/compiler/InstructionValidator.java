@@ -20,6 +20,10 @@ public class InstructionValidator {
             "FBMODE", "FBSET", "FBGET", "FBCLR", "FBRECT", "FBLINE", "FBLIT", "FBSWAP", "FBWIDTH", "FBHEIGHT",
             // GPU & Graphics Handler
             "GFXSEL", "GFXSTAT", "GPUCLR", "GPURECT", "GPULINE", "GPUCIRC", "GPUTRI", "GPUVRAM", "GPUBLIT", "GPUSWAP", "GPUSYNC",
+            // ROMFS (read-only package filesystem)
+            "RFSCOUNT", "RFSOPEN", "RFSSIZE", "RFSNAME", "RFSREAD",
+            // Game Engine (sprites, 2D physics/camera, 3D scene/rasterizer, fixed-point trig, frame loop)
+            "GSPRITE", "G2D", "G3D", "GMATH", "GFRAME",
             // Audio Buffer & Sound
             "APUSH", "ABUFW", "ACLR", "ASTAT", "ATONE", "APLAY",
             // Adjacent peripherals

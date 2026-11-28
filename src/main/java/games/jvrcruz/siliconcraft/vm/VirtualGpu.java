@@ -450,6 +450,11 @@ public class VirtualGpu {
         }
     }
 
+    public boolean hasActiveWorker() {
+        Thread worker = this.workerThread;
+        return worker != null && worker.isAlive();
+    }
+
     private void wakeWorker() {
         Thread worker = this.workerThread;
         if (worker != null) {
@@ -502,8 +507,37 @@ public class VirtualGpu {
             }
         }
         if (!enqueued) {
-            flush();
+            if (!hasActiveWorker()) {
+                flush();
+            } else {
+                wakeWorker();
+                long waitStart = System.nanoTime();
+                while (true) {
+                    if (!installed || state == State.OFF || Thread.currentThread().isInterrupted()) {
+                        return;
+                    }
+                    synchronized (queueLock) {
+                        if (queueCount < MAX_COMMAND_QUEUE) {
+                            break;
+                        }
+                    }
+                    if (!hasActiveWorker() || (System.nanoTime() - waitStart) >= 20_000_000L) {
+                        renderLock.lock();
+                        try {
+                            executeBatchLocked(Math.min(256, MAX_COMMAND_QUEUE), 500_000L);
+                        } finally {
+                            renderLock.unlock();
+                        }
+                        break;
+                    }
+                    wakeWorker();
+                    LockSupport.parkNanos(50_000L);
+                }
+            }
             synchronized (queueLock) {
+                if (!installed || state == State.OFF || cmdKind == null || queueCount >= MAX_COMMAND_QUEUE) {
+                    return;
+                }
                 int slot = queueTail;
                 cmdKind[slot] = kind;
                 cmdA0[slot] = a0;
@@ -613,7 +647,24 @@ public class VirtualGpu {
 
     public void submitSwap() {
         enqueueRaw(CMD_SWAP, 0, 0, 0, 0, 0, 0, 0, null);
-        flush();
+        if (!hasActiveWorker()) {
+            flush();
+        }
+    }
+
+    public void submitPresentFrame(int[] opaquePixels) {
+        if (!installed) {
+            throw new IllegalStateException("No GPU installed");
+        }
+        if (opaquePixels == null || opaquePixels.length < FB_PIXELS) {
+            return;
+        }
+        int[] copy = Arrays.copyOf(opaquePixels, FB_PIXELS);
+        enqueueRaw(CMD_BLIT_PIXELS, 0, 0, FB_WIDTH, FB_HEIGHT, 0, 0, 0, copy);
+        enqueueRaw(CMD_SWAP, 0, 0, 0, 0, 0, 0, 0, null);
+        if (!hasActiveWorker()) {
+            flush();
+        }
     }
 
     public int getBackPixel(int x, int y) {
@@ -651,12 +702,16 @@ public class VirtualGpu {
     }
 
     public int tick(int maxOps) {
+        return tick(maxOps, 0L);
+    }
+
+    public int tick(int maxOps, long maxWallNanos) {
         if (!installed || state == State.OFF || maxOps <= 0) {
             return 0;
         }
         renderLock.lock();
         try {
-            return executeBatchLocked(maxOps);
+            return executeBatchLocked(maxOps, maxWallNanos);
         } finally {
             renderLock.unlock();
         }
@@ -667,6 +722,10 @@ public class VirtualGpu {
      * executing a batch, returns immediately instead of stalling the CPU thread.
      */
     public int tryTick(int maxOps) {
+        return tryTick(maxOps, 0L);
+    }
+
+    public int tryTick(int maxOps, long maxWallNanos) {
         if (!installed || state == State.OFF || maxOps <= 0) {
             return 0;
         }
@@ -682,7 +741,7 @@ public class VirtualGpu {
             return 0;
         }
         try {
-            return executeBatchLocked(maxOps);
+            return executeBatchLocked(maxOps, maxWallNanos);
         } finally {
             renderLock.unlock();
         }
@@ -701,7 +760,34 @@ public class VirtualGpu {
     }
 
     private int executeBatchLocked(int maxOps) {
-        if (!installed || state == State.OFF || batchKind == null) {
+        return executeBatchLocked(maxOps, 0L);
+    }
+
+    private int executeBatchLocked(int maxOps, long maxWallNanos) {
+        if (!installed || state == State.OFF || batchKind == null || maxOps <= 0) {
+            return 0;
+        }
+        if (maxWallNanos <= 0L) {
+            return executeSingleBatchLocked(maxOps, false);
+        }
+        long startNanos = System.nanoTime();
+        int totalExecuted = 0;
+        while (totalExecuted < maxOps && installed && state != State.OFF) {
+            int stepBudget = Math.min(maxOps - totalExecuted, 256);
+            int executed = executeSingleBatchLocked(stepBudget, true);
+            if (executed == 0) {
+                break;
+            }
+            totalExecuted += executed;
+            if ((System.nanoTime() - startNanos) >= maxWallNanos) {
+                break;
+            }
+        }
+        return totalExecuted;
+    }
+
+    private int executeSingleBatchLocked(int maxOps, boolean stopAtSwap) {
+        if (!installed || state == State.OFF || batchKind == null || maxOps <= 0) {
             return 0;
         }
         int toCopy;
@@ -712,7 +798,19 @@ public class VirtualGpu {
                 }
                 return 0;
             }
-            toCopy = Math.min(maxOps, queueCount);
+            int available = Math.min(maxOps, queueCount);
+            if (stopAtSwap) {
+                toCopy = 0;
+                while (toCopy < available) {
+                    byte kind = cmdKind[(queueHead + toCopy) & QUEUE_MASK];
+                    toCopy++;
+                    if (kind == CMD_SWAP) {
+                        break;
+                    }
+                }
+            } else {
+                toCopy = available;
+            }
             int firstPart = Math.min(toCopy, MAX_COMMAND_QUEUE - queueHead);
             int secondPart = toCopy - firstPart;
 

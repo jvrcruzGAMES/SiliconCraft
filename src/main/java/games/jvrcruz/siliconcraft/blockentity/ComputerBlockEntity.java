@@ -62,6 +62,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -71,6 +73,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public class ComputerBlockEntity extends BlockEntity implements MenuProvider, ComputerHost {
     private SocData socData = SocData.EMPTY;
@@ -126,8 +130,8 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
     };
 
     // Container data for syncing CPU registers and hardware status:
-    // 0..13: existing CPU/RAM/Storage fields
-    // 14: hasGpu (0/1), 15: gpuVramKb, 16: graphicsHandler ordinal (0=AUTO,1=CPU,2=GPU), 17: isUsingGpu (0/1)
+    // 0..12: existing CPU/RAM/Storage fields
+    // 13: hasGpu (0/1), 14: gpuVramKb, 15: graphicsHandler ordinal (0=AUTO,1=CPU,2=GPU), 16: isUsingGpu (0/1)
     protected final ContainerData dataAccess = new ContainerData() {
         @Override
         public int get(int index) {
@@ -140,16 +144,15 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
                 case 5 -> cpu.getRegD();
                 case 6 -> cpu.isFlagZ() ? 1 : 0;
                 case 7 -> cpu.isFlagS() ? 1 : 0;
-                case 8 -> cpu.getCycles();
-                case 9 -> socData != null && !socData.instructions().isEmpty() ? 1 : 0;
-                case 10 -> getEffectiveRamCapacity();
-                case 11 -> hasEffectiveNvme() ? 1 : 0;
-                case 12 -> getEffectiveStorageCapacity();
-                case 13 -> socData != null ? socData.ramCapacity() : 0;
-                case 14 -> hasEffectiveGpu() ? 1 : 0;
-                case 15 -> getEffectiveGpuData().vramCapacity() / 1024;
-                case 16 -> cpu.getGraphicsHandler().ordinal();
-                case 17 -> cpu.isUsingGpu() ? 1 : 0;
+                case 8 -> socData != null && !socData.instructions().isEmpty() ? 1 : 0;
+                case 9 -> getEffectiveRamCapacity();
+                case 10 -> hasEffectiveNvme() ? 1 : 0;
+                case 11 -> getEffectiveStorageCapacity();
+                case 12 -> socData != null ? socData.ramCapacity() : 0;
+                case 13 -> hasEffectiveGpu() ? 1 : 0;
+                case 14 -> getEffectiveGpuData().vramCapacity() / 1024;
+                case 15 -> cpu.getGraphicsHandler().ordinal();
+                case 16 -> cpu.isUsingGpu() ? 1 : 0;
                 default -> 0;
             };
         }
@@ -161,7 +164,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
 
         @Override
         public int getCount() {
-            return 18;
+            return 17;
         }
     };
 
@@ -279,6 +282,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
                 if (!stack.is(ModItems.STORAGE.get())) {
                     cpu.attachDrive(index, null, 0);
                     cpu.setDriveBinary(index, new byte[0]);
+                    cpu.setDriveRomfs(index, new byte[0]);
                     continue;
                 }
 
@@ -293,6 +297,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
                 cpu.attachDrive(index, drive, drive == null ? 0 : (long) kb * 1024);
                 RomData rom = stack.get(ModDataComponents.ROM_DATA.get());
                 cpu.setDriveBinary(index, rom != null ? rom.bytecode() : new byte[0]);
+                cpu.setDriveRomfs(index, rom != null ? rom.romfs() : new byte[0]);
             }
         }
     }
@@ -323,6 +328,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
 
     public void installSoc(SocData data) {
         this.socData = data;
+        this.cpu.setBiosRomfs(data.biosRomfs());
         this.cpu.configure(
                 new HashSet<>(data.instructions()),
                 getEffectiveRamCapacity(),
@@ -337,6 +343,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
     public void removeSoc() {
         this.socData = SocData.EMPTY;
         this.cpu.powerOff();
+        this.cpu.setBiosRomfs(new byte[0]);
         if (hasActiveViewers()) {
             ComputerThreadManager.unregisterExecution(this);
         } else {
@@ -417,6 +424,9 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
 
     public void resetCpu() {
         cpu.reset();
+        if (cpu.getState() == VirtualCpu.State.RUNNING) {
+            ComputerThreadManager.register(this);
+        }
         setChanged();
         if (level != null) {
             syncTerminal(level, worldPosition, getBlockState());
@@ -493,15 +503,44 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
         }
     }
 
-    private void refreshSyncSnapshots(ServerLevel serverLevel, BlockPos pos) {
+    static <T> boolean reconcileViewers(
+            CopyOnWriteArrayList<T> activeViewers,
+            Collection<T> worldPlayers,
+            Predicate<T> isValidOpenViewer,
+            Consumer<T> onViewerRemoved
+    ) {
         if (!activeViewers.isEmpty()) {
-            for (ServerPlayer viewer : activeViewers) {
-                if (!isPlayerConnected(viewer)
-                        || !(viewer.containerMenu instanceof ComputerMenu cMenu && cMenu.getBlockEntity() == this)) {
+            for (T viewer : activeViewers) {
+                if (!isValidOpenViewer.test(viewer)) {
                     activeViewers.remove(viewer);
-                    displayStreamSession.removeViewer(viewer.getUUID());
+                    if (onViewerRemoved != null) {
+                        onViewerRemoved.accept(viewer);
+                    }
                 }
             }
+        }
+        boolean addedViewer = false;
+        if (worldPlayers != null) {
+            for (T player : worldPlayers) {
+                if (isValidOpenViewer.test(player) && activeViewers.addIfAbsent(player)) {
+                    addedViewer = true;
+                }
+            }
+        }
+        return addedViewer;
+    }
+
+    private void refreshSyncSnapshots(ServerLevel serverLevel, BlockPos pos) {
+        boolean addedViewer = reconcileViewers(
+                activeViewers,
+                serverLevel.players(),
+                player -> isPlayerConnected(player)
+                        && player.containerMenu instanceof ComputerMenu cMenu
+                        && cMenu.getBlockEntity() == this,
+                viewer -> displayStreamSession.removeViewer(viewer.getUUID())
+        );
+        if (addedViewer) {
+            ComputerThreadManager.wakeSync(this);
         }
 
         List<ServerPlayer> tracking = serverLevel.getChunkSource().chunkMap.getPlayers(new ChunkPos(pos), false);
@@ -624,12 +663,12 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
         if (cpu.getState() != VirtualCpu.State.RUNNING) {
             return;
         }
-        cpu.tick(cycles, 1_500_000L);
+        cpu.tickAsync(cycles, 1_500_000L);
     }
 
     @Override
     public boolean hasPendingSyncWork() {
-        return (!activeViewers.isEmpty() && cpu.isAnyFbDirty()) || cpu.hasPendingAudio();
+        return cpu.hasPendingAudio() || displayStreamSession.hasPendingWork(cpu, activeViewers.size());
     }
 
     @Override
@@ -723,6 +762,9 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
         for (ServerPlayer player : activeViewers) {
             if (isPlayerConnected(player)) {
                 live.add(player);
+            } else {
+                activeViewers.remove(player);
+                displayStreamSession.removeViewer(player.getUUID());
             }
         }
         return live;
@@ -808,12 +850,10 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
         cpuTag.putInt("RegD", cpu.getRegD());
         cpuTag.putBoolean("FlagZ", cpu.isFlagZ());
         cpuTag.putBoolean("FlagS", cpu.isFlagS());
-        cpuTag.putInt("Cycles", cpu.getCycles());
         cpuTag.putString("ErrorMessage", cpu.getErrorMessage() != null ? cpu.getErrorMessage() : "");
         cpuTag.putBoolean("InterruptsEnabled", cpu.isInterruptsEnabled());
         cpuTag.putBoolean("InInterruptHandler", cpu.isInInterruptHandler());
         cpuTag.putInt("TimerHz", cpu.getTimerHz());
-        cpuTag.putInt("TimerIntervalCycles", cpu.getTimerIntervalCycles());
         cpuTag.putInt("SleepTicksRemaining", cpu.getSleepTicksRemaining());
 
         ListTag callStackTag = new ListTag();
@@ -855,7 +895,20 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
 
         byte[] programBinary = cpu.getBinaryImage();
         if (programBinary.length > 0) {
-            cpuTag.putByteArray("ProgramBinary", programBinary);
+            if (socData != null && !socData.instructions().isEmpty() && Arrays.equals(programBinary, socData.bios())) {
+                cpuTag.putBoolean("ProgramMatchesBios", true);
+            } else {
+                cpuTag.putByteArray("ProgramBinary", programBinary);
+            }
+        }
+
+        byte[] activeRomfs = cpu.getActiveRomfs();
+        if (activeRomfs.length > 0) {
+            if (socData != null && !socData.instructions().isEmpty() && Arrays.equals(activeRomfs, socData.biosRomfs())) {
+                cpuTag.putBoolean("ActiveRomFsMatchesBios", true);
+            } else {
+                cpuTag.putByteArray("ActiveRomFs", activeRomfs);
+            }
         }
 
         byte[] compressedRam = cpu.getCompressedRam();
@@ -867,6 +920,8 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
     private void loadCpuStateFromNbt(CompoundTag cpuTag) {
         if (cpuTag.contains("ProgramBinary", Tag.TAG_BYTE_ARRAY)) {
             cpu.loadBinaryImage(cpuTag.getByteArray("ProgramBinary"));
+        } else if (cpuTag.getBoolean("ProgramMatchesBios") && socData != null && socData.bios().length > 0) {
+            cpu.loadBinaryImage(socData.bios());
         } else if (cpuTag.contains("Program")) {
             List<String> prog = new ArrayList<>();
             ListTag progTag = cpuTag.getList("Program", Tag.TAG_STRING);
@@ -874,6 +929,15 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
                 prog.add(progTag.getString(i));
             }
             cpu.loadProgramImage(prog);
+        }
+
+        if (cpuTag.contains("ActiveRomFs", Tag.TAG_BYTE_ARRAY)) {
+            cpu.setActiveRomfs(cpuTag.getByteArray("ActiveRomFs"));
+        } else if ((cpuTag.getBoolean("ActiveRomFsMatchesBios") || cpuTag.getBoolean("ProgramMatchesBios"))
+                && socData != null && socData.biosRomfs().length > 0) {
+            cpu.setActiveRomfs(socData.biosRomfs());
+        } else {
+            cpu.setActiveRomfs(new byte[0]);
         }
 
         if (cpuTag.contains("Ram", Tag.TAG_BYTE_ARRAY)) {
@@ -887,12 +951,10 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
         if (cpuTag.contains("RegD")) cpu.setRegD(cpuTag.getInt("RegD"));
         if (cpuTag.contains("FlagZ")) cpu.setFlagZ(cpuTag.getBoolean("FlagZ"));
         if (cpuTag.contains("FlagS")) cpu.setFlagS(cpuTag.getBoolean("FlagS"));
-        if (cpuTag.contains("Cycles")) cpu.setCycles(cpuTag.getInt("Cycles"));
         if (cpuTag.contains("ErrorMessage")) cpu.setErrorMessage(cpuTag.getString("ErrorMessage"));
         if (cpuTag.contains("InterruptsEnabled")) cpu.setInterruptsEnabled(cpuTag.getBoolean("InterruptsEnabled"));
         if (cpuTag.contains("InInterruptHandler")) cpu.setInInterruptHandler(cpuTag.getBoolean("InInterruptHandler"));
         if (cpuTag.contains("TimerHz")) cpu.setTimerHz(cpuTag.getInt("TimerHz"));
-        if (cpuTag.contains("TimerIntervalCycles")) cpu.setTimerIntervalCycles(cpuTag.getInt("TimerIntervalCycles"));
         if (cpuTag.contains("SleepTicksRemaining")) cpu.setSleepTicksRemaining(cpuTag.getInt("SleepTicksRemaining"));
 
         if (cpuTag.contains("CallStack")) {
@@ -969,6 +1031,9 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
         if (includeBios && data.bios().length > 0) {
             socTag.putByteArray("BiosBinary", data.bios());
         }
+        if (includeBios && data.biosRomfs().length > 0) {
+            socTag.putByteArray("BiosRomFs", data.biosRomfs());
+        }
         socTag.putBoolean("HasNvme", data.hasNvme());
         socTag.putInt("StorageCapacity", data.storageCapacity());
         if (data.gpu() != null && data.gpu().isPresent()) {
@@ -1002,6 +1067,9 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
                 bios = games.jvrcruz.siliconcraft.compiler.Assembler.assemble(biosLines).bytecode();
             }
         }
+        byte[] biosRomfs = socTag.contains("BiosRomFs", Tag.TAG_BYTE_ARRAY)
+                ? socTag.getByteArray("BiosRomFs")
+                : new byte[0];
 
         boolean hasNvme = socTag.getBoolean("HasNvme");
         int storageCap = socTag.getInt("StorageCapacity");
@@ -1022,7 +1090,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
                 );
             }
         }
-        return new SocData(instructions, ramCap, bios, hasNvme, storageCap, gpuData);
+        return new SocData(instructions, ramCap, bios, hasNvme, storageCap, gpuData, biosRomfs);
     }
 
     static CompoundTag serializeLightInventory(ItemStackHandler handler, HolderLookup.Provider registries) {
@@ -1101,7 +1169,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
             tag.putInt("DisplayMode", cpu.getDisplayMode());
             tag.putInt("GraphicsHandler", cpu.getGraphicsHandler().ordinal());
 
-            byte[] compressedFb = FramebufferCodec.compress(cpu.getActiveFramebuffer());
+            byte[] compressedFb = FramebufferCodec.compress(cpu.snapshotActiveFramebufferForSave());
             if (compressedFb != null && compressedFb.length > 0) {
                 tag.putByteArray("FramebufferCompressed", compressedFb);
             }
@@ -1152,9 +1220,11 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
             if (tag.contains("SocData")) {
                 this.socData = deserializeSocTag(tag.getCompound("SocData"));
                 this.cpu.setSupportedInstructions(this.socData.instructions());
+                this.cpu.setBiosRomfs(this.socData.biosRomfs());
             } else {
                 this.socData = SocData.EMPTY;
                 this.cpu.setSupportedInstructions(Collections.emptyList());
+                this.cpu.setBiosRomfs(new byte[0]);
             }
 
             if (tag.contains("GraphicsHandler")) {
@@ -1178,7 +1248,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
                     }
                 }
                 if (socData != null && !socData.instructions().isEmpty() && !cpu.hasProgram()) {
-                    cpu.loadBinaryImage(socData.bios());
+                    cpu.loadBinaryImage(socData.bios(), socData.biosRomfs());
                 }
             }
 
@@ -1311,10 +1381,10 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
     @Override
     public AbstractContainerMenu createMenu(int containerId, Inventory playerInventory, Player player) {
         if (player instanceof ServerPlayer serverPlayer) {
-            activeViewers.addIfAbsent(serverPlayer);
             if (level instanceof ServerLevel serverLevel) {
                 refreshSyncSnapshots(serverLevel, worldPosition);
             }
+            activeViewers.addIfAbsent(serverPlayer);
             displayStreamSession.sendInitialSnapshot(
                     serverPlayer.getUUID(),
                     cpu,

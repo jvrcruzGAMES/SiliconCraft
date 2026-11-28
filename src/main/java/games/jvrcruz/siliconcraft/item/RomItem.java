@@ -31,6 +31,9 @@ public class RomItem extends Item {
             if (instrCount > 3) {
                 tooltip.add(Component.literal("  ...").withStyle(ChatFormatting.DARK_GRAY));
             }
+            if (data.hasRomfs()) {
+                tooltip.add(Component.translatable("tooltip.siliconcraft.romfs", data.getRomfsEntryCount()).withStyle(ChatFormatting.AQUA));
+            }
         }
         super.appendHoverText(stack, context, tooltip, flag);
     }

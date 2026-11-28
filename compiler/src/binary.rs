@@ -6,9 +6,11 @@ pub const SCBC_VERSION: u16 = 1;
 pub const SCPK_MAGIC: &[u8; 4] = b"SCPK";
 pub const SCPK_VERSION: u16 = 3;
 pub const SCPK_FLAG_HAS_METADATA: u16 = 0x0001;
+pub const SCPK_FLAG_HAS_ROMFS: u16 = 0x0002;
 pub const SECTION_MANIFEST: u16 = 0x0001;
 pub const SECTION_METADATA: u16 = 0x0002;
 pub const SECTION_PROGRAM: u16 = 0x0003;
+pub const SECTION_ROMFS: u16 = 0x0004;
 
 pub const OP_UNKNOWN: u8 = 0;
 pub const OP_NOP: u8 = 1;
@@ -123,7 +125,17 @@ pub const OP_GPUVRAM: u8 = 109;
 pub const OP_GPUBLIT: u8 = 110;
 pub const OP_GPUSWAP: u8 = 111;
 pub const OP_GPUSYNC: u8 = 112;
-pub const MAX_OPCODE_ID: u8 = 112;
+pub const OP_RFSCOUNT: u8 = 113;
+pub const OP_RFSOPEN: u8 = 114;
+pub const OP_RFSSIZE: u8 = 115;
+pub const OP_RFSNAME: u8 = 116;
+pub const OP_RFSREAD: u8 = 117;
+pub const OP_GSPRITE: u8 = 118;
+pub const OP_G2D: u8 = 119;
+pub const OP_G3D: u8 = 120;
+pub const OP_GMATH: u8 = 121;
+pub const OP_GFRAME: u8 = 122;
+pub const MAX_OPCODE_ID: u8 = 122;
 
 pub const FMT_0: u8 = 0;
 pub const FMT_1: u8 = 1;
@@ -281,6 +293,16 @@ pub fn opcode_id_by_name(name: &str) -> Option<u8> {
         "GPUBLIT" => Some(OP_GPUBLIT),
         "GPUSWAP" => Some(OP_GPUSWAP),
         "GPUSYNC" => Some(OP_GPUSYNC),
+        "RFSCOUNT" => Some(OP_RFSCOUNT),
+        "RFSOPEN" => Some(OP_RFSOPEN),
+        "RFSSIZE" => Some(OP_RFSSIZE),
+        "RFSNAME" => Some(OP_RFSNAME),
+        "RFSREAD" => Some(OP_RFSREAD),
+        "GSPRITE" => Some(OP_GSPRITE),
+        "G2D" => Some(OP_G2D),
+        "G3D" => Some(OP_G3D),
+        "GMATH" => Some(OP_GMATH),
+        "GFRAME" => Some(OP_GFRAME),
         _ => None,
     }
 }
@@ -397,6 +419,16 @@ pub fn opcode_name_by_id(id: u8) -> Option<&'static str> {
         OP_GPUBLIT => Some("GPUBLIT"),
         OP_GPUSWAP => Some("GPUSWAP"),
         OP_GPUSYNC => Some("GPUSYNC"),
+        OP_RFSCOUNT => Some("RFSCOUNT"),
+        OP_RFSOPEN => Some("RFSOPEN"),
+        OP_RFSSIZE => Some("RFSSIZE"),
+        OP_RFSNAME => Some("RFSNAME"),
+        OP_RFSREAD => Some("RFSREAD"),
+        OP_GSPRITE => Some("GSPRITE"),
+        OP_G2D => Some("G2D"),
+        OP_G3D => Some("G3D"),
+        OP_GMATH => Some("GMATH"),
+        OP_GFRAME => Some("GFRAME"),
         _ => None,
     }
 }

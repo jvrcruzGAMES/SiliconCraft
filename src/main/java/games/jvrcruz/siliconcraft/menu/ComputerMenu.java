@@ -25,7 +25,7 @@ public class ComputerMenu extends AbstractContainerMenu {
     private final ContainerData data;
 
     public ComputerMenu(int containerId, Inventory playerInventory, RegistryFriendlyByteBuf buf) {
-        this(containerId, playerInventory, (ComputerBlockEntity) playerInventory.player.level().getBlockEntity(buf.readBlockPos()), new SimpleContainerData(18));
+        this(containerId, playerInventory, (ComputerBlockEntity) playerInventory.player.level().getBlockEntity(buf.readBlockPos()), new SimpleContainerData(17));
     }
 
     public ComputerMenu(int containerId, Inventory playerInventory, ComputerBlockEntity blockEntity, ContainerData data) {
@@ -85,16 +85,15 @@ public class ComputerMenu extends AbstractContainerMenu {
     public int getRegD() { return data.get(5); }
     public boolean getFlagZ() { return data.get(6) != 0; }
     public boolean getFlagS() { return data.get(7) != 0; }
-    public int getCycles() { return data.get(8); }
-    public boolean hasSoc() { return data.get(9) != 0; }
-    public int getTotalRam() { return data.get(10); }
-    public boolean hasNvme() { return data.get(11) != 0; }
-    public int getTotalStorage() { return data.get(12); }
-    public int getSocRam() { return data.get(13); }
-    public boolean hasGpu() { return data.get(14) != 0; }
-    public int getGpuVramKb() { return data.get(15); }
-    public int getGraphicsHandler() { return data.get(16); }
-    public boolean isUsingGpu() { return data.get(17) != 0; }
+    public boolean hasSoc() { return data.get(8) != 0; }
+    public int getTotalRam() { return data.get(9); }
+    public boolean hasNvme() { return data.get(10) != 0; }
+    public int getTotalStorage() { return data.get(11); }
+    public int getSocRam() { return data.get(12); }
+    public boolean hasGpu() { return data.get(13) != 0; }
+    public int getGpuVramKb() { return data.get(14); }
+    public int getGraphicsHandler() { return data.get(15); }
+    public boolean isUsingGpu() { return data.get(16) != 0; }
 
     @Override
     public ItemStack quickMoveStack(Player player, int index) {

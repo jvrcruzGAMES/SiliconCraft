@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 
 use crate::binary::{
     decode_scbc, get_instruction_count, get_required_instructions_from_code, opcode_id_by_name,
-    opcode_name_by_id, SCPK_FLAG_HAS_METADATA, SCPK_MAGIC, SCPK_VERSION, SECTION_MANIFEST,
-    SECTION_METADATA, SECTION_PROGRAM,
+    opcode_name_by_id, SCPK_FLAG_HAS_METADATA, SCPK_FLAG_HAS_ROMFS, SCPK_MAGIC, SCPK_VERSION,
+    SECTION_MANIFEST, SECTION_METADATA, SECTION_PROGRAM, SECTION_ROMFS,
 };
+use crate::romfs::decode_romfs;
 
 pub const FORMAT_VERSION: u16 = SCPK_VERSION;
 pub const METADATA_VERSION: u16 = 1;
@@ -45,6 +46,7 @@ pub struct ScPackage {
     pub arch: String,
     pub required_instructions: BTreeSet<String>,
     pub bytecode: Vec<u8>,
+    pub romfs: Vec<u8>,
     pub include_metadata: bool,
 }
 
@@ -66,19 +68,25 @@ impl ScPackage {
             return Err("Program binary exceeds 4 GiB section limit.".to_string());
         }
 
+        let clean_romfs: Option<&[u8]> = if self.romfs.is_empty() {
+            None
+        } else {
+            decode_romfs(&self.romfs)?;
+            Some(&self.romfs)
+        };
+
         let metadata_bytes = if self.include_metadata {
             Some(self.encode_metadata_section(decoded.code.len() as u32)?)
         } else {
             None
         };
 
-        let section_count: usize = if metadata_bytes.is_some() { 3 } else { 2 };
+        let section_count: usize = 2
+            + usize::from(metadata_bytes.is_some())
+            + usize::from(clean_romfs.is_some());
         let manifest_size = MANIFEST_HEADER_SIZE + section_count * SECTION_ENTRY_SIZE;
-        let flags = if metadata_bytes.is_some() {
-            SCPK_FLAG_HAS_METADATA
-        } else {
-            0
-        };
+        let flags = (if metadata_bytes.is_some() { SCPK_FLAG_HAS_METADATA } else { 0 })
+            | (if clean_romfs.is_some() { SCPK_FLAG_HAS_ROMFS } else { 0 });
 
         let mut cursor = manifest_size;
         let mut entries = Vec::with_capacity(section_count);
@@ -104,6 +112,15 @@ impl ScPackage {
             size: prog_len as u32,
         });
         cursor += prog_len;
+        if let Some(rfs) = clean_romfs {
+            entries.push(SectionEntry {
+                id: SECTION_ROMFS,
+                flags: 0,
+                offset: cursor as u32,
+                size: rfs.len() as u32,
+            });
+            cursor += rfs.len();
+        }
 
         let mut out = Vec::with_capacity(cursor);
         // Section 1: manifest (first section)
@@ -124,6 +141,10 @@ impl ScPackage {
         }
         // Section 3 (mandatory): program
         out.extend_from_slice(&self.bytecode);
+        // Section 4 (optional): romfs
+        if let Some(rfs) = clean_romfs {
+            out.extend_from_slice(rfs);
+        }
         Ok(out)
     }
 
@@ -204,9 +225,9 @@ impl ScPackage {
         }
         let flags = u16::from_le_bytes([raw[6], raw[7]]);
         let section_count = u16::from_le_bytes([raw[8], raw[9]]) as usize;
-        if !(2..=3).contains(&section_count) {
+        if !(2..=4).contains(&section_count) {
             return Err(format!(
-                "Invalid .sc manifest: expected 2 or 3 sections, found {}.",
+                "Invalid .sc manifest: expected 2 to 4 sections, found {}.",
                 section_count
             ));
         }
@@ -226,7 +247,10 @@ impl ScPackage {
             let size = u32::from_le_bytes(raw[pos + 8..pos + 12].try_into().unwrap());
             pos += SECTION_ENTRY_SIZE;
 
-            if !matches!(id, SECTION_MANIFEST | SECTION_METADATA | SECTION_PROGRAM) {
+            if !matches!(
+                id,
+                SECTION_MANIFEST | SECTION_METADATA | SECTION_PROGRAM | SECTION_ROMFS
+            ) {
                 return Err(format!("Invalid .sc manifest: unknown section ID 0x{:04X}.", id));
             }
             if seen_ids.contains(&id) {
@@ -335,6 +359,16 @@ impl ScPackage {
             return Err("Invalid .sc file: program section contains 0 instructions.".to_string());
         }
 
+        let romfs = if let Some(rfs_entry) = manifest.find_section(SECTION_ROMFS) {
+            let rfs_start = rfs_entry.offset as usize;
+            let rfs_end = rfs_start + rfs_entry.size as usize;
+            let bytes = raw[rfs_start..rfs_end].to_vec();
+            decode_romfs(&bytes)?;
+            bytes
+        } else {
+            Vec::new()
+        };
+
         if let Some(meta_entry) = manifest.find_section(SECTION_METADATA) {
             let meta_start = meta_entry.offset as usize;
             let meta_end = meta_start + meta_entry.size as usize;
@@ -350,6 +384,7 @@ impl ScPackage {
                 arch: meta.arch,
                 required_instructions: required,
                 bytecode,
+                romfs,
                 include_metadata: true,
             })
         } else {
@@ -359,6 +394,7 @@ impl ScPackage {
                 arch: "Any".to_string(),
                 required_instructions: get_required_instructions_from_code(&decoded.code),
                 bytecode,
+                romfs,
                 include_metadata: false,
             })
         }
@@ -427,6 +463,7 @@ pub fn section_name(id: u16) -> &'static str {
         SECTION_MANIFEST => "manifest",
         SECTION_METADATA => "metadata",
         SECTION_PROGRAM => "program",
+        SECTION_ROMFS => "romfs",
         _ => "unknown",
     }
 }
@@ -485,6 +522,7 @@ pub fn inspect_sc_summary(raw: &[u8]) -> Result<String, String> {
     let manifest = ScPackage::parse_manifest(raw)?;
     let pkg = ScPackage::from_bytes(raw)?;
     let image = decode_scbc(&pkg.bytecode)?;
+    let romfs_entries = decode_romfs(&pkg.romfs)?;
     let req: Vec<String> = pkg.required_instructions.iter().cloned().collect();
     let section_summary = manifest
         .sections
@@ -493,14 +531,41 @@ pub fn inspect_sc_summary(raw: &[u8]) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(", ");
 
+    let romfs_summary = if romfs_entries.is_empty() {
+        "omitted".to_string()
+    } else {
+        let names = romfs_entries
+            .iter()
+            .take(10)
+            .map(|e| format!("{} ({}B)", e.path, e.data.len()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if romfs_entries.len() > 10 {
+            format!(
+                "{} files ({} bytes): {}, ...",
+                romfs_entries.len(),
+                pkg.romfs.len(),
+                names
+            )
+        } else {
+            format!(
+                "{} files ({} bytes): {}",
+                romfs_entries.len(),
+                pkg.romfs.len(),
+                names
+            )
+        }
+    };
+
     Ok(format!(
-        "Name: {}\nFormat: SCPK v{} (64-bit SCBC v{})\nSections ({}): {}\nMetadata: {}\nTarget: {} (Arch: {})\nInstructions: {} ({} code bytes, {} .rodata, {} .ext, {} .data segments, {} program bytes)\nRequired opcodes ({}): {}",
+        "Name: {}\nFormat: SCPK v{} (64-bit SCBC v{})\nSections ({}): {}\nMetadata: {}\nROMFS: {}\nTarget: {} (Arch: {})\nInstructions: {} ({} code bytes, {} .rodata, {} .ext, {} .data segments, {} program bytes)\nRequired opcodes ({}): {}",
         pkg.name,
         FORMAT_VERSION,
         crate::binary::SCBC_VERSION,
         manifest.sections.len(),
         section_summary,
         if pkg.include_metadata { "present" } else { "omitted" },
+        romfs_summary,
         if pkg.target.is_empty() { "(unspecified)" } else { &pkg.target },
         pkg.arch,
         image.code.len(),

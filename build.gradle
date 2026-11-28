@@ -230,8 +230,8 @@ dependencies {
 
 test {
     useJUnitPlatform()
-    inputs.files(fileTree('docs') {
-        include '**/*.asm', '**/*.s', '**/*.n', '**/*.n2'
+    inputs.files(fileTree('docs/versions') {
+        include '*/docs/**/*.asm', '*/docs/**/*.s', '*/docs/**/*.n', '*/docs/**/*.n2'
     })
 }
 

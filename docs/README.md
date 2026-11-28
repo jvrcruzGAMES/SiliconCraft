@@ -1,30 +1,42 @@
-# SiliconCraft documentation
+# Versioned GitHub Pages documentation
 
-This directory is the working manual. The [documentation website](http://sc.jvrcruz.games/) keeps a separate manual for each published mod version, starting with **0.1.1**. Each version starts at `http://sc.jvrcruz.games/X.X.X/`, for example [0.2.0](http://sc.jvrcruz.games/0.2.0/). Select the version installed in your world before following its guides.
+The documentation site publishes each mod release separately. The first release is **0.1.1**. Search is scoped to the selected mod version, and the version selector keeps the current page when it exists in another release.
 
-Follow the chapters in order to build a computer, then choose Assembly or N2 to program it.
+The website root is **http://sc.jvrcruz.games/**. A version's root is **http://sc.jvrcruz.games/X.X.X/**, for example [0.1.2](http://sc.jvrcruz.games/0.1.2/) or [0.1.1](http://sc.jvrcruz.games/0.1.1/). Chapter paths are relative to that version, without a `/SiliconCraft/` prefix.
 
-| Chapter | Contents |
-|---|---|
-| **1. [Getting Started](getting-started/README.md)** | Materials, hardware manufacturing, GPU assembly, Project Manager (`.sc`), flashing, peripheral wiring, and server settings. |
-| **2. [Assembly](assembly/README.md)** | Syntax, instruction reference, projects, peripheral methods, networking, and runnable examples. |
-| **3. [N2](n-language/n2/README.md)** | N2 language guide, libraries, projects, external compiler (`scc` / Make / CMake), DeviceKit peripherals, networking, and examples. |
+`docs/versions/<version>/docs/` contains each preserved release snapshot, including downloadable examples, the project README, MIT license, and logo. Each snapshot also stores its chapter navigation. `docs/versions.json` lists available releases, their content checksums, and the latest version. Updating the site theme does not change archived documentation sources.
 
-## Version 0.2.0
+The builder also updates legacy GitHub Pages documentation URLs in its temporary rendering copies to the configured website root. Archived source files and their checksums remain unchanged.
 
-- **Graphics Card (`VirtualGpu`)**: Dedicated graphics acceleration with double-buffered rasterization, VRAM sprite storage/blitting (`GPU*` instructions), and automatic `<Glass>` acceleration (maximum 1 GPU per SoC or computer). Toggle the **Architecture Writer** between **CPU** and **GPU** modes to draft a reusable **GPU Architecture Writeup**, then fabricate the GPU at the **GPU Assembler** with **Silicon Powder**, **Redstone Dust**, and up to 8 optional RAM modules for VRAM. Switch handlers at runtime between `AUTO`, `CPU`, and `GPU` via the PC GUI (`GFX:...`) or `GFXSEL`/`GFXSTAT`.
-- **JIT Execution & Off-Tick Display Streaming**: Both the virtual CPU (~485 MHz target) and GPU (162+ MHz target) compile programs to JVM bytecode on background workers, while compressed framebuffer keyframes/deltas (`DisplayFramePacket`), terminal output, and audio stream over `HandlerThread.NETWORK` independently of the 20 TPS server tick for >20 FPS screen updates.
-- **External N2 Compiler (`scc`) & Project Manager (`.sc`)**: Programs are now compiled externally into 3-section binary `.sc` packages (`SCPK` v3 with 64-bit `SCBC` v1 bytecode) using the standalone Rust compiler (`scc`, see [External Compiler, Make & CMake](n-language/n2/compiler.md)), and imported into worlds using the new **Project Manager** block (chunked upload, rename, and remove) before flashing with the **Programmer**.
-- **Legacy Compiler Blocks & N1 Discontinuation**: **Code Compiler**, **Project Compiler**, and **Assembly Writer** are now UI-less legacy blocks retained only for existing worlds. **N1 (`.n`)** support has been completely discontinued as of 0.2.0.
+## Local build
 
-## Version 0.1.2
+```sh
+python3 -m venv .venv-docs
+.venv-docs/bin/python -m pip install -r docs/requirements.txt
+.venv-docs/bin/python scripts/docs_site.py check
+.venv-docs/bin/python -m unittest discover -s scripts -p 'test_docs_site.py'
+.venv-docs/bin/python scripts/docs_site.py build
+.venv-docs/bin/python -m http.server 8000 --directory build/docs-site
+```
 
-Controller input now includes analog triggers, both stick axes, and L3/R3 stick buttons. Use [`INAXIS`](assembly/reference.md#analog-axes-012) in Assembly or the [new N2 GameController helpers](n-language/n2/libraries.md#analog-sticks-triggers-and-stick-buttons-012). Enable `INAXIS` on the SoC and recompile programs that use analog input. Existing digital button and keyboard mappings remain supported; Controlify is optional.
+Open `http://localhost:8000/`. To use the version selector locally, build with `--base-url http://localhost:8000/`. For a different GitHub Pages project path or custom domain, pass its complete URL using `--base-url`. Generated HTML stays under the ignored `build/` directory.
 
-The client publishes one bounded input sample on GUI ticks, clears it when the screen closes or the controller disconnects, and keeps GUI cursor input out of the guest. Client and server must both use the updated payload protocol. The versioned website retains the original 0.1.1 manual separately.
+## Every mod version bump
 
-## Choose a language
+1. Update `mod_version` in `gradle.properties`.
+2. Prepare the documentation and examples for that release in a draft directory (or copy from `docs/versions/<previous>/docs/`), keeping its chapter folders, or pass `--source <DIR>` to `snapshot`.
+3. Run `python3 scripts/docs_site.py snapshot <new-mod-version>` (optionally with `--source <DIR>`; by default it clones the current `latest` release snapshot's `docs/`).
+4. Commit the new `docs/versions/<new-mod-version>/` folder and updated `docs/versions.json` with the version bump. Do not replace older snapshots.
+5. Run the snapshot checks, site build, `./gradlew test`, and `./gradlew build`.
 
-Use **N2** (`.n2`) for high-level programs and **Assembly** (`.asm` / `.s`) for direct control of instructions and memory. Both compile externally via `scc` into `.sc` packages; their required instructions must be supported by the installed SoC. See the [N language overview](n-language/README.md).
+The snapshot command requires an exact match with `mod_version` and refuses to overwrite an existing version. CI fails if a version bump is missing its documentation entry or an archived snapshot no longer matches its checksum. Snapshot corrections should be reviewed explicitly rather than regenerated during every deployment.
 
-SiliconCraft targets Minecraft 1.21.1 with NeoForge and Java 21. See the [project README](../README.md) and [MIT license](../LICENSE).
+## GitHub Pages deployment
+
+The workflow in [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) builds all snapshots for pull requests. Pushes to `master` and manual workflow runs also deploy the generated artifact using GitHub's Pages actions. It never pushes generated files to a `gh-pages` branch.
+
+In the repository's **Settings → Pages → Build and deployment**, choose **GitHub Actions** as the source. Then push the workflow to `master` or run **Versioned documentation** manually. GitHub's `github-pages` environment and repository Actions settings must permit the deployment.
+
+The workflow uses the default `http://sc.jvrcruz.games/` base URL. The build copies `docs/CNAME` to the site root. In **Settings → Pages → Custom domain**, configure `sc.jvrcruz.games`, and point that subdomain's DNS CNAME to `jvrcruzGAMES.github.io` (without a repository path). GitHub Pages deployments through Actions still require the custom domain to be configured in repository settings; an artifact's CNAME file alone does not configure it.
+
+The site uses [MkDocs](https://www.mkdocs.org/) and [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/). The workflow follows [GitHub's custom Pages deployment instructions](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).

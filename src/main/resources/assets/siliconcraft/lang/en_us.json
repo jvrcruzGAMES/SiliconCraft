@@ -33,6 +33,7 @@
   "tooltip.siliconcraft.ram.capacity": "Capacity: %s",
   "tooltip.siliconcraft.rom.lines": "Program: %s instructions stored",
   "tooltip.siliconcraft.rom.empty": "Empty ROM (Unprogrammed)",
+  "tooltip.siliconcraft.romfs": "ROMFS Assets: %s files",
   "tooltip.siliconcraft.storage.nvme": "Type: High-Speed NVMe M.2 SSD",
   "tooltip.siliconcraft.storage.standard": "Type: Standard Flash Storage",
   "tooltip.siliconcraft.storage.capacity": "Capacity: %s",

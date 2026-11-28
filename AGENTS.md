@@ -138,11 +138,11 @@ A standalone, cycle-accurate Rust implementation of the SiliconCraft Virtual CPU
 ## 10. Peripheral Methods & World Coordinates
 
 - Peripheral requests cross the synchronized `PeripheralBus` mailbox. World access and `ComputerPeripheral` calls run on the server thread through `ComputerBlockEntity`, never on CPU workers.
-- When adding a peripheral method, update its host implementation, the DeviceKit constants in `compiler/n2/N2Library.java`, the [Assembly peripheral reference](docs/assembly/peripherals.md), the [N2 peripheral reference](docs/n-language/n2/peripherals.md), and relevant examples and tests. Peripheral method IDs are separate from CPU instruction opcodes.
+- When adding a peripheral method, update its host implementation, the DeviceKit constants in `compiler/n2/N2Library.java`, the Assembly and N2 peripheral references under `docs/versions/<latest>/docs/`, and relevant examples and tests. Peripheral method IDs are separate from CPU instruction opcodes.
 - **Environment Detector position**: `0x42D` / `PERIPHERAL_ENV_POSITION` returns JSON text containing numeric `x`, `y`, and `z` for the detector's center. Arguments are zero; consume text with `PRESULTS` or `peripheral_text()` after the mailbox reports success.
 - Use `SubLevelCoordinates.worldPosition` for world-space positions. Without Sable, the position is unchanged; the detector center is `(blockX + 0.5, blockY + 0.5, blockZ + 0.5)`. With Sable, transform sublevel positions into world space. Preserve fractional and negative coordinates and compute the position for each request so moving structures report current coordinates.
 - Keep optional Sable API access inside the guarded `SubLevelCoordinates.SableIntegration` class. Basic coordinate queries must work without the Sable mod.
-- [Assembly](docs/assembly/examples/environment-detector.asm) and [N2](docs/n-language/n2/examples/environment-detector.n2) examples print biome and position. `PeripheralInstructionsTest` executes both through the VM with host responses, including negative and fractional position values; this does not replace an in-game Sable integration test.
+- The [Assembly](docs/versions/0.2.0/docs/assembly/examples/environment-detector.asm) and [N2](docs/versions/0.2.0/docs/n-language/n2/examples/environment-detector.n2) examples print biome and position. `PeripheralInstructionsTest` executes both through the VM with host responses, including negative and fractional position values; this does not replace an in-game Sable integration test.
 
 ## 11. Optional Dependencies & Packaging
 
@@ -162,19 +162,19 @@ A standalone, cycle-accurate Rust implementation of the SiliconCraft Virtual CPU
 
 ## 13. Documentation Chapters
 
-- [docs/README.md](docs/README.md) indexes four chapters: [Getting Started](docs/getting-started/README.md), [Assembly](docs/assembly/README.md), [deprecated N1](docs/n-language/n1/README.md), and [N2](docs/n-language/n2/README.md). Each chapter owns its guides, references, and examples.
-- Keep hardware/wiring and server settings under `docs/getting-started/`. Document Assembly peripheral/network instructions under `docs/assembly/`, and N2 DeviceKit/Network functions under `docs/n-language/n2/`. N1 compatibility examples belong under `docs/n-language/n1/`; clearly mark N1 deprecated and direct new programs to N2.
+- Each release snapshot under `docs/versions/<version>/docs/` contains its chapters (`getting-started/`, `assembly/`, `n-language/n2/`, and deprecated `n-language/n1/` in older releases). Each chapter owns its guides, references, and examples.
+- Keep hardware/wiring and server settings under `getting-started/`. Document Assembly peripheral/network instructions under `assembly/`, and N2 DeviceKit/Network functions under `n-language/n2/`.
 - When changing a shared peripheral or networking API, update both language references and examples. Keep relative links, the root README, these guidelines, and test fixture paths synchronized when moving documentation. Do not recreate the retired top-level peripheral/network guides or the old `n1-examples` / `n2-examples` folders.
-- `DocumentationChapterExamplesTest` compiles and assembles the chapter source files, including multi-file projects. Gradle tracks example sources as test inputs so edits invalidate cached test results. `PeripheralInstructionsTest` executes the Assembly and N2 Environment Detector examples against simulated host responses.
+- `DocumentationChapterExamplesTest` compiles and assembles the latest snapshot's chapter source files (resolved via `docs/versions.json`), including multi-file projects. Gradle tracks example sources under `docs/versions/` as test inputs so edits invalidate cached test results. `PeripheralInstructionsTest` executes the Assembly and N2 Environment Detector examples against simulated host responses.
 
 ## 14. Versioned Documentation & GitHub Pages
 
-- The documentation root is `http://sc.jvrcruz.games/`; each version's root is `http://sc.jvrcruz.games/X.X.X/`. Keep the build default, workflow, version selector, canonical URLs, and current documentation links consistent with this root, without a `/SiliconCraft/` prefix. `website/CNAME` contains `sc.jvrcruz.games`. Rewrite legacy hosting URLs only in temporary rendering copies; do not edit archived snapshots to change the hosting domain.
+- The documentation root is `http://sc.jvrcruz.games/`; each version's root is `http://sc.jvrcruz.games/X.X.X/`. Keep the build default, workflow, version selector, canonical URLs, and current documentation links consistent with this root, without a `/SiliconCraft/` prefix. `docs/CNAME` contains `sc.jvrcruz.games`. Rewrite legacy hosting URLs only in temporary rendering copies; do not edit archived snapshots to change the hosting domain.
 
-- GitHub Pages publishes preserved documentation by mod version, starting with **0.1.1**. `docs/` remains the working manual. See [website/README.md](website/README.md) for local builds and deployment setup.
-- **Required task on every `mod_version` bump**: finish the release's documentation and examples, then run `python3 scripts/docs_site.py snapshot <new-mod-version>`. Commit the new `website/versions/<new-mod-version>/` directory and the updated `website/versions.json` in the same change as `gradle.properties`.
+- GitHub Pages publishes preserved documentation by mod version, starting with **0.1.1**, stored under `docs/`. See [docs/README.md](docs/README.md) for local builds and deployment setup.
+- **Required task on every `mod_version` bump**: prepare the release's documentation and examples, then run `python3 scripts/docs_site.py snapshot <new-mod-version> [--source <DIR>]`. Commit the new `docs/versions/<new-mod-version>/` directory and the updated `docs/versions.json` in the same change as `gradle.properties`.
 - Keep previous snapshots intact. Each contains the release's chapter navigation, manual, downloadable source examples, license, and logo. The snapshot command refuses duplicate versions, and the validation command rejects missing version entries or changed archive checksums.
-- Run `python3 scripts/docs_site.py check`, `python3 -m unittest discover -s scripts -p 'test_docs_site.py'`, and `python3 scripts/docs_site.py build` using an environment with `website/requirements.txt` installed, alongside the required Gradle test/build checks.
+- Run `python3 scripts/docs_site.py check`, `python3 -m unittest discover -s scripts -p 'test_docs_site.py'`, and `python3 scripts/docs_site.py build` using an environment with `docs/requirements.txt` installed, alongside the required Gradle test/build checks.
 - `.github/workflows/docs.yml` validates and builds the site on pull requests, and deploys successful builds from `master` through GitHub Pages actions. Keep the repository's Pages publishing source set to GitHub Actions. Never claim the site is live before a deployment succeeds.
 
 ## 15. Controller Input (0.1.2)
