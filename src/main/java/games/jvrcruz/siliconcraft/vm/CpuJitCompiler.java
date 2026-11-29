@@ -202,6 +202,7 @@ public final class CpuJitCompiler implements Opcodes {
 
             while (cpu.jitProgram == this
                     && cpu.state == VirtualCpu.State.RUNNING
+                    && !cpu.jitSliceYielded
                     && executed < maxCycles) {
                 if (cpu.pendingAssemblyError != null) {
                     cpu.jitHandlePendingAssemblyError();
@@ -217,6 +218,7 @@ public final class CpuJitCompiler implements Opcodes {
                     while (cpu.jitProgram == this
                             && cpu.state == VirtualCpu.State.RUNNING
                             && executed < maxCycles
+                            && !cpu.jitSliceYielded
                             && cpu.sleepTicksRemaining == 0) {
                         if (executed > 0 && (executed & 63) == 0 && cpu.jitPeriodicCheck(startNanos)) {
                             break;
@@ -284,6 +286,7 @@ public final class CpuJitCompiler implements Opcodes {
                         while (cpu.jitProgram == this
                                 && cpu.state == VirtualCpu.State.RUNNING
                                 && executed < maxCycles
+                                && !cpu.jitSliceYielded
                                 && cpu.sleepTicksRemaining == 0
                                 && (cpu.pc >>> CHUNK_SHIFT) == chunkIdx
                                 && burst < 64) {
@@ -1296,6 +1299,7 @@ public final class CpuJitCompiler implements Opcodes {
                  BinaryBytecode.OP_IRET,
                  BinaryBytecode.OP_STI,
                  BinaryBytecode.OP_HLT,
+                 BinaryBytecode.OP_GPUSYNC,
                  BinaryBytecode.OP_SLEEP -> true;
             default -> !isInlineOpcode(opcodeId);
         };
@@ -2038,8 +2042,10 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
             }
             case BinaryBytecode.OP_GPUSYNC -> {
+                emitSyncAll(mv, nextPc);
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuSync", "()V", false);
+                emitReturnPackedConstPc(mv, nextPc);
             }
             case BinaryBytecode.OP_APUSH -> {
                 if (opCount != 1) {
@@ -2117,6 +2123,9 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitVarInsn(ASTORE, L_RAM);
 
                 Label leaveChunk = new Label();
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "jitSliceYielded", "Z");
+                mv.visitJumpInsn(IFNE, leaveChunk);
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "state", STATE_DESC);
                 mv.visitFieldInsn(GETSTATIC, STATE_INTERNAL, "RUNNING", STATE_DESC);

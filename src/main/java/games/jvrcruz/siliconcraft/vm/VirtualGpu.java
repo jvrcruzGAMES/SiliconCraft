@@ -79,6 +79,13 @@ public class VirtualGpu {
     private int queueHead = 0;
     private int queueTail = 0;
     private int queueCount = 0;
+    // Monotonic command tickets include batches already removed from the queue but still rendering.
+    // Submission is guarded by queueLock; completion publishes the preceding raster writes.
+    private long submittedCommandSequence = 0L;
+    private volatile long completedCommandSequence = 0L;
+    // One reusable Game presentation buffer; never overwritten until its swap has completed.
+    private int[] presentationPixels;
+    private long presentationFence = 0L;
 
     // Staging batch arrays (guarded by renderLock)
     private byte[] batchKind;
@@ -188,6 +195,10 @@ public class VirtualGpu {
         queueHead = 0;
         queueTail = 0;
         queueCount = 0;
+        // Lifecycle callers hold renderLock, so no older batch can complete after cancellation.
+        completedCommandSequence = submittedCommandSequence;
+        presentationPixels = null;
+        presentationFence = submittedCommandSequence;
     }
 
     public void configure(GpuData data) {
@@ -455,7 +466,7 @@ public class VirtualGpu {
         return worker != null && worker.isAlive();
     }
 
-    private void wakeWorker() {
+    void wakeWorker() {
         Thread worker = this.workerThread;
         if (worker != null) {
             LockSupport.unpark(worker);
@@ -483,6 +494,17 @@ public class VirtualGpu {
         return BASE_OPS_PER_SLICE + computeUnits * OPS_PER_COMPUTE_UNIT;
     }
 
+    /** Captures all commands submitted so far, including a batch currently being rendered. */
+    public long captureCompletionFence() {
+        synchronized (queueLock) {
+            return submittedCommandSequence;
+        }
+    }
+
+    public boolean isFenceComplete(long fence) {
+        return completedCommandSequence >= fence;
+    }
+
     private void enqueueRaw(byte kind, int a0, int a1, int a2, int a3, int a4, int a5, int a6, int[] pixels) {
         if (!installed) {
             throw new IllegalStateException("No GPU installed");
@@ -502,6 +524,7 @@ public class VirtualGpu {
                 cmdPixels[slot] = pixels;
                 queueTail = (slot + 1) & QUEUE_MASK;
                 queueCount++;
+                submittedCommandSequence++;
                 state = State.RUNNING;
                 enqueued = true;
             }
@@ -550,6 +573,7 @@ public class VirtualGpu {
                 cmdPixels[slot] = pixels;
                 queueTail = (slot + 1) & QUEUE_MASK;
                 queueCount++;
+                submittedCommandSequence++;
                 state = State.RUNNING;
             }
         }
@@ -665,6 +689,47 @@ public class VirtualGpu {
         if (!hasActiveWorker()) {
             flush();
         }
+    }
+
+    /**
+     * Atomically admits one complete Game frame without waiting for queue space or renderLock.
+     * False means the caller must yield and retry without modifying its canvas.
+     */
+    public boolean trySubmitPresentFrame(int[] opaquePixels) {
+        if (!installed) throw new IllegalStateException("No GPU installed");
+        if (opaquePixels == null || opaquePixels.length < FB_PIXELS) {
+            throw new IllegalArgumentException("A complete framebuffer is required");
+        }
+        synchronized (queueLock) {
+            if (state == State.OFF || cmdKind == null || queueCount > MAX_COMMAND_QUEUE - 2
+                    || !isFenceComplete(presentationFence)) {
+                return false;
+            }
+            if (presentationPixels == null) presentationPixels = new int[FB_PIXELS];
+            System.arraycopy(opaquePixels, 0, presentationPixels, 0, FB_PIXELS);
+            appendCommandLocked(CMD_BLIT_PIXELS, 0, 0, FB_WIDTH, FB_HEIGHT, 0, 0, 0, presentationPixels);
+            appendCommandLocked(CMD_SWAP, 0, 0, 0, 0, 0, 0, 0, null);
+            presentationFence = submittedCommandSequence;
+        }
+        wakeWorker();
+        return true;
+    }
+
+    private void appendCommandLocked(byte kind, int a0, int a1, int a2, int a3, int a4, int a5, int a6, int[] pixels) {
+        int slot = queueTail;
+        cmdKind[slot] = kind;
+        cmdA0[slot] = a0;
+        cmdA1[slot] = a1;
+        cmdA2[slot] = a2;
+        cmdA3[slot] = a3;
+        cmdA4[slot] = a4;
+        cmdA5[slot] = a5;
+        cmdA6[slot] = a6;
+        cmdPixels[slot] = pixels;
+        queueTail = (slot + 1) & QUEUE_MASK;
+        queueCount++;
+        submittedCommandSequence++;
+        state = State.RUNNING;
     }
 
     public int getBackPixel(int x, int y) {
@@ -791,6 +856,7 @@ public class VirtualGpu {
             return 0;
         }
         int toCopy;
+        long batchCompletionFence;
         synchronized (queueLock) {
             if (queueCount == 0) {
                 if (state == State.RUNNING) {
@@ -840,6 +906,7 @@ public class VirtualGpu {
 
             queueHead = (queueHead + toCopy) & QUEUE_MASK;
             queueCount -= toCopy;
+            batchCompletionFence = submittedCommandSequence - queueCount;
             processingBatch = true;
         }
 
@@ -855,6 +922,7 @@ public class VirtualGpu {
             gpuCycles += toCopy;
         } finally {
             synchronized (queueLock) {
+                completedCommandSequence = batchCompletionFence;
                 processingBatch = false;
                 if (installed && state != State.OFF) {
                     state = queueCount == 0 ? State.IDLE : State.RUNNING;

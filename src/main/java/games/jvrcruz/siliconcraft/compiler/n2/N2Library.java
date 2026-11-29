@@ -533,7 +533,8 @@ public class N2Library {
         addFunc(game, "g3d_box", 4, "Game");
         addFunc(game, "g3d_plane", 3, "Game");
         addFunc(game, "g3d_sphere", 4, "Game");
-        addFunc(game, "g3d_load_obj", 3, "Game");
+        addFunc(game, "g3d_load_model", 3, "Game");
+        addFunc(game, "g3d_load_obj", 3, "Game"); // Source alias; native SCM3 assets only.
         addFunc(game, "g3d_pos", 4, "Game");
         addFunc(game, "g3d_rot", 4, "Game");
         addFunc(game, "g3d_scale", 4, "Game");

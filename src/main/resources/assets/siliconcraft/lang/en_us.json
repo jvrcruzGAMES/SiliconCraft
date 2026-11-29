@@ -99,5 +99,9 @@
   "screen.siliconcraft.digital_redstone_link.frequency_slot": "Click here with an item to set the frequency",
   "screen.siliconcraft.digital_redstone_link.save": "Save",
   "screen.siliconcraft.digital_redstone_link.saved": "Channel nickname saved",
-  "screen.siliconcraft.digital_redstone_link.invalid_name": "Choose a unique nickname of up to 32 characters"
+  "screen.siliconcraft.digital_redstone_link.invalid_name": "Choose a unique nickname of up to 32 characters",
+  "item.siliconcraft.creative_chip": "Creative Silicon Chip",
+  "item.siliconcraft.creative_gpu": "Creative GPU",
+  "tooltip.siliconcraft.hardware.all_opcodes": "All available opcodes, including future additions",
+  "jei.siliconcraft.info.creative_hardware": "Available from the SiliconCraft creative tab or JEI cheat mode. These creative variants support every registered instruction for their processor and automatically include new opcodes after updates. The Silicon Chip retains this ability when assembled into a SoC. Survival-crafted chips and GPUs keep their selected instruction sets."
 }

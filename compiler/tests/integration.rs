@@ -398,6 +398,14 @@ fn emits_64bit_scbc_instructions_and_segments() {
 
 #[test]
 fn compiles_game_engine_n2_and_bundles_romfs_assets() {
+    let native = compile_path(&repo_root().join("engine/game/examples/native-assets"), &default_opts())
+        .expect("native Game example must compile with g3d_load_model");
+    let native_info = inspect_sc_summary(&native.package.to_bytes().expect("serialize native Game example"))
+        .expect("inspect native asset package");
+    assert!(native_info.contains("assets/hero.sctex"));
+    assert!(native_info.contains("assets/crate.scmesh"));
+    assert!(!native_info.contains(".png"));
+    assert!(!native_info.contains(".obj"));
     // 1) Multi-file 17_romfs_game_project auto-bundles assets/* into romfs
     let project_dir = latest_docs_dir().join("n-language/n2/examples/17_romfs_game_project");
     let res = compile_path(&project_dir, &default_opts())

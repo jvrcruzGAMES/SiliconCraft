@@ -34,6 +34,9 @@ public class GpuItem extends Item {
         if (!data.features().isEmpty()) {
             tooltip.add(Component.translatable("tooltip.siliconcraft.gpu.ops", data.features().size()).withStyle(ChatFormatting.GOLD));
         }
+        if (data.hasAllFeatures()) {
+            tooltip.add(Component.translatable("tooltip.siliconcraft.hardware.all_opcodes").withStyle(ChatFormatting.LIGHT_PURPLE));
+        }
         tooltip.add(Component.translatable("tooltip.siliconcraft.gpu.limit").withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
         super.appendHoverText(stack, context, tooltip, flag);
     }

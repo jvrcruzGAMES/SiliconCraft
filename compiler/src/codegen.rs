@@ -1962,7 +1962,7 @@ impl CodeGenerator {
                     "G3D",
                 );
             }
-            "g3d_load_obj" => {
+            "g3d_load_model" | "g3d_load_obj" => {
                 self.needs_gpu_tri_scratch = true;
                 for arg in &args[..3] {
                     self.generate_expression(arg);

@@ -575,7 +575,8 @@ fn build_libraries() -> (HashMap<String, HashMap<String, SymbolInfo>>, HashMap<S
         ("g3d_box", 4),
         ("g3d_plane", 3),
         ("g3d_sphere", 4),
-        ("g3d_load_obj", 3),
+        ("g3d_load_model", 3),
+        ("g3d_load_obj", 3), // Source alias; native SCM3 assets only.
         ("g3d_pos", 4),
         ("g3d_rot", 4),
         ("g3d_scale", 4),

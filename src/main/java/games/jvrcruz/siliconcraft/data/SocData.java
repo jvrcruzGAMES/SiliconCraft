@@ -34,6 +34,19 @@ public record SocData(List<String> instructions, int ramCapacity, byte[] bios, b
         return BinaryBytecode.getInstructionCount(bios);
     }
 
+    @Override
+    public List<String> instructions() {
+        return HardwareInstructionSets.cpu(instructions);
+    }
+
+    public List<String> storedInstructions() {
+        return instructions;
+    }
+
+    public boolean hasAllInstructions() {
+        return HardwareInstructionSets.isAllAvailable(instructions);
+    }
+
     public boolean hasBiosRomfs() {
         return biosRomfs.length > 0;
     }
@@ -74,14 +87,14 @@ public record SocData(List<String> instructions, int ramCapacity, byte[] bios, b
 
     @Override
     public String toString() {
-        return "SocData[instructions=" + instructions.size() + ", ram=" + ramCapacity
+        return "SocData[instructions=" + instructions().size() + ", ram=" + ramCapacity
                 + ", biosBytes=" + bios.length + ", biosRomfsBytes=" + biosRomfs.length
                 + ", hasNvme=" + hasNvme + ", storage=" + storageCapacity + ", gpu=" + gpu + "]";
     }
 
     public static final Codec<SocData> CODEC = RecordCodecBuilder.create(instance ->
         instance.group(
-            Codec.STRING.listOf().optionalFieldOf("instructions", List.of()).forGetter(SocData::instructions),
+            Codec.STRING.listOf().optionalFieldOf("instructions", List.of()).forGetter(SocData::storedInstructions),
             Codec.INT.optionalFieldOf("ramCapacity", 256).forGetter(SocData::ramCapacity),
             RomData.BYTE_ARRAY_CODEC.optionalFieldOf("bios", new byte[0]).forGetter(SocData::bios),
             Codec.BOOL.optionalFieldOf("hasNvme", false).forGetter(SocData::hasNvme),
@@ -109,7 +122,7 @@ public record SocData(List<String> instructions, int ramCapacity, byte[] bios, b
 
         @Override
         public void encode(ByteBuf buf, SocData value) {
-            INSTRUCTIONS_CODEC.encode(buf, value.instructions());
+            INSTRUCTIONS_CODEC.encode(buf, value.storedInstructions());
             ByteBufCodecs.VAR_INT.encode(buf, value.ramCapacity());
             LargePayloadCodec.BYTE_ARRAY_STREAM_CODEC.encode(buf, value.bios());
             ByteBufCodecs.BOOL.encode(buf, value.hasNvme());

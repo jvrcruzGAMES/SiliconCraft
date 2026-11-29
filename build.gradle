@@ -233,6 +233,9 @@ test {
     inputs.files(fileTree('docs/versions') {
         include '*/docs/**/*.asm', '*/docs/**/*.s', '*/docs/**/*.n', '*/docs/**/*.n2'
     })
+    inputs.files(fileTree('engine/game') {
+        include '**/*.sctex', '**/*.scmesh', '**/*.n2', '**/fixtures/*.png', '**/fixtures/*.obj'
+    })
 }
 
 tasks.withType(Jar).configureEach {

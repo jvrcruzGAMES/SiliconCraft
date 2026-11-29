@@ -18,6 +18,7 @@ public record GpuData(
     public static final int MAX_RAM_MODULES = 8;
     public static final GpuData EMPTY = new GpuData(false, "", 0, 0, List.of());
     public static final GpuData DEFAULT = new GpuData(true, "Standard-GPU", RamData.MODULE_CAPACITY, 4, List.of());
+    public static final GpuData CREATIVE = new GpuData(true, "Creative GPU", RamData.MODULE_CAPACITY, 4, HardwareInstructionSets.ALL_AVAILABLE);
 
     public GpuData {
         archName = archName == null ? "" : archName;
@@ -28,6 +29,19 @@ public record GpuData(
 
     public boolean isPresent() {
         return present;
+    }
+
+    @Override
+    public List<String> features() {
+        return HardwareInstructionSets.gpu(features);
+    }
+
+    public List<String> storedFeatures() {
+        return features;
+    }
+
+    public boolean hasAllFeatures() {
+        return HardwareInstructionSets.isAllAvailable(features);
     }
 
     public static int calculateRequiredSilicon(int opCount) {
@@ -64,7 +78,7 @@ public record GpuData(
                     Codec.STRING.optionalFieldOf("archName", "").forGetter(GpuData::archName),
                     Codec.INT.optionalFieldOf("vramCapacity", 0).forGetter(GpuData::vramCapacity),
                     Codec.INT.optionalFieldOf("computeUnits", 0).forGetter(GpuData::computeUnits),
-                    Codec.STRING.listOf().optionalFieldOf("features", List.of()).forGetter(GpuData::features)
+                    Codec.STRING.listOf().optionalFieldOf("features", List.of()).forGetter(GpuData::storedFeatures)
             ).apply(instance, GpuData::new)
     );
 
@@ -73,7 +87,7 @@ public record GpuData(
             ByteBufCodecs.STRING_UTF8, GpuData::archName,
             ByteBufCodecs.VAR_INT, GpuData::vramCapacity,
             ByteBufCodecs.VAR_INT, GpuData::computeUnits,
-            ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list()), GpuData::features,
+            ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list()), GpuData::storedFeatures,
             GpuData::new
     );
 }

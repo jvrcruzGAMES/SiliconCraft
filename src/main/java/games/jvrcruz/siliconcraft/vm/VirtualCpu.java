@@ -80,6 +80,7 @@ public class VirtualCpu {
     private boolean sleepDeadlineActive = false;
     private long nextSleepTickNanos = 0L;
     private volatile LongSupplier timeSupplier = System::currentTimeMillis;
+    private LongSupplier frameTimeSupplier = System::nanoTime;
     private final Random random = new Random();
     int[] ram = new int[256];
     private boolean hasNvme = false;
@@ -89,6 +90,7 @@ public class VirtualCpu {
     private volatile boolean jitEnabled = true;
     private volatile int jitCompileCount = 0;
     public boolean jitSliceYielded = false;
+    private long pendingGpuFence = -1L;
 
     public static final int MAX_DRIVES = 4;
     private final DriveStorage[] storageDrives = new DriveStorage[MAX_DRIVES];
@@ -343,6 +345,13 @@ public class VirtualCpu {
         this.timeSupplier = supplier != null ? supplier : System::currentTimeMillis;
     }
 
+    /** Monotonic clock for Game frame pacing; also allows deterministic headless simulation. */
+    public void setFrameTimeSupplier(LongSupplier supplier) {
+        synchronized (executionLock) {
+            this.frameTimeSupplier = supplier != null ? supplier : System::nanoTime;
+        }
+    }
+
     public int getSleepTicksRemaining() {
         return sleepTicksRemaining;
     }
@@ -370,6 +379,8 @@ public class VirtualCpu {
             this.dataStack.clear();
             this.dataSp = 0;
             this.sleepTicksRemaining = 0;
+            this.pendingGpuFence = -1L;
+            this.jitSliceYielded = false;
             this.sleepDeadlineActive = false;
             this.nextSleepTickNanos = 0L;
             this.timerHz = 0;
@@ -471,6 +482,7 @@ public class VirtualCpu {
         synchronized (executionLock) {
             flushLineBuffer();
             this.state = State.OFF;
+            this.pendingGpuFence = -1L;
             this.gpu.powerOff();
             this.gameEngine.reset();
             clearPadStates();
@@ -520,8 +532,10 @@ public class VirtualCpu {
             if (state != State.RUNNING && state != State.PAUSED) {
                 return;
             }
+            if (!pollGpuFence() || !pollGameFrame()) return;
+            jitSliceYielded = false;
             executeNextInstruction();
-            if (gpu.isInstalled() && !gpu.hasActiveWorker()) {
+            if (pendingGpuFence < 0L && gpu.isInstalled() && !gpu.hasActiveWorker()) {
                 gpu.tryTick(gpu.getBatchBudget());
             }
         }
@@ -545,6 +559,8 @@ public class VirtualCpu {
                 return;
             }
             this.activeSliceBudgetNanos = maxWallNanos > 0 ? maxWallNanos : 10_000_000L;
+            this.jitSliceYielded = false;
+            if (!pollGpuFence() || !pollGameFrame()) return;
             if (pendingAssemblyError != null) {
                 jitHandlePendingAssemblyError();
                 return;
@@ -605,6 +621,7 @@ public class VirtualCpu {
                 while (state == State.RUNNING
                         && remaining > 0
                         && sleepTicksRemaining == 0
+                        && !jitSliceYielded
                         && !Thread.currentThread().isInterrupted()) {
                     CpuJitCompiler.CompiledCpuProgram prog = this.jitProgram;
                     if (prog == null) {
@@ -633,7 +650,7 @@ public class VirtualCpu {
                             break;
                         }
                     }
-                    if (sleepTicksRemaining > 0) {
+                    if (sleepTicksRemaining > 0 || jitSliceYielded) {
                         break;
                     }
                 }
@@ -642,7 +659,7 @@ public class VirtualCpu {
                 nextSleepTickNanos = System.nanoTime() + NANOS_PER_SLEEP_TICK;
                 sleepDeadlineActive = true;
             }
-            if (gpu.isInstalled() && !gpu.hasActiveWorker()) {
+            if (pendingGpuFence < 0L && gpu.isInstalled() && !gpu.hasActiveWorker()) {
                 gpu.tryTick(gpu.getBatchBudget());
             }
         }
@@ -1085,7 +1102,7 @@ public class VirtualCpu {
             case BinaryBytecode.OP_G2D -> execG2D(word);
             case BinaryBytecode.OP_G3D -> execG3D(word);
             case BinaryBytecode.OP_GMATH -> execGMath(word);
-            case BinaryBytecode.OP_GFRAME -> execGFrame(word);
+            case BinaryBytecode.OP_GFRAME -> execGFrame(word, currentPc);
             default -> {
                 String summary = BinaryBytecode.formatInstructionSummary(word);
                 triggerException(VEC_ILLEGAL_OPCODE, "Unknown opcode: " + summary, currentPc, summary);
@@ -1391,9 +1408,9 @@ public class VirtualCpu {
                 );
             }
             case 1 -> {
-                requireOperands(word, 5, "G3D LOAD_OBJ requires dest, 1, romfs_handle, scale_milli, color");
+                requireOperands(word, 5, "G3D LOAD_MODEL requires dest, 1, romfs_handle, scale_milli, color");
                 RomFs.Entry entry = activeRomfs.getByHandle(readOperand(word, 2));
-                yield entry == null ? -1 : gameEngine.loadObjMesh(entry.data(), readOperand(word, 3), readOperand(word, 4));
+                yield entry == null ? -1 : gameEngine.loadNativeMesh(entry.data(), readOperand(word, 3), readOperand(word, 4));
             }
             case 2 -> {
                 requireOperands(word, 6, "G3D SET_POS requires dest, 2, id, x_milli, y_milli, z_milli");
@@ -1493,16 +1510,28 @@ public class VirtualCpu {
         updateFlags(res);
     }
 
-    private void execGFrame(long word) {
+    private void execGFrame(long word, int currentPc) {
         if (opCount(word) < 2) {
             throw new IllegalArgumentException("GFRAME requires dest, subop [, args...]");
         }
         int subOp = readOperand(word, 1);
+        if (subOp == 6) {
+            requireOperands(word, 2, "GFRAME FLIP requires dest, 6");
+            if (isUsingGpu() && !gpu.trySubmitPresentFrame(gameEngine.getCanvas())) {
+                // Retry without publishing a result or advancing the frame counter. Waiting
+                // on the existing work also keeps the headless fallback bounded per slice.
+                pc = currentPc;
+                pendingGpuFence = gpu.captureCompletionFence();
+                jitSliceYielded = true;
+                gpu.wakeWorker();
+                return;
+            }
+        }
         int res = switch (subOp) {
             case 0 -> {
                 requireOperands(word, 3, "GFRAME BEGIN requires dest, 0, target_fps");
-                long now = timeSupplier != null ? timeSupplier.getAsLong() : System.currentTimeMillis();
-                yield gameEngine.beginFrame(now, readOperand(word, 2));
+                long now = frameTimeSupplier.getAsLong();
+                yield gameEngine.beginFrame(now / 1_000_000L, readOperand(word, 2), now);
             }
             case 1 -> {
                 requireOperands(word, 3, "GFRAME CLEAR requires dest, 1, color");
@@ -1560,13 +1589,17 @@ public class VirtualCpu {
                 gpu.setDisplayMode(1);
                 int[] canvas = gameEngine.getCanvas();
                 if (isUsingGpu()) {
-                    gpu.submitPresentFrame(canvas);
+                    pendingGpuFence = gpu.captureCompletionFence();
                 } else {
                     synchronized (fbLock) {
                         System.arraycopy(canvas, 0, framebuffer, 0, framebuffer.length);
                     }
                 }
                 markFbDirty();
+                gameEngine.finishFrame();
+                if (!pollGpuFence() || gameEngine.isFramePacingPending(frameTimeSupplier.getAsLong())) {
+                    jitSliceYielded = true;
+                }
                 yield gameEngine.incrementFrameCount();
             }
             case 7 -> {
@@ -1776,6 +1809,9 @@ public class VirtualCpu {
         this.flagZ = ctx.flagZ();
         this.flagS = ctx.flagS();
         this.inInterruptHandler = !interruptStack.isEmpty();
+        if (!inInterruptHandler && gameEngine.isFramePacingPending(frameTimeSupplier.getAsLong())) {
+            jitSliceYielded = true;
+        }
     }
 
     private void execInt(long word, int currentPc) {
@@ -2525,8 +2561,7 @@ public class VirtualCpu {
     }
 
     private void execGpuSync() {
-        requireGpuFeature("GPUSYNC");
-        gpu.flush();
+        jitGpuSync();
     }
 
     // --- Audio Instructions ---
@@ -3787,7 +3822,37 @@ public class VirtualCpu {
 
     void jitGpuSync() {
         requireGpuFeature("GPUSYNC");
-        gpu.flush();
+        pendingGpuFence = gpu.captureCompletionFence();
+        if (!pollGpuFence()) jitSliceYielded = true;
+    }
+
+    /** Stalls guest execution without holding a GPU lock or blocking a shared CPU worker. */
+    private boolean pollGpuFence() {
+        if (pendingGpuFence < 0L) return true;
+        if (!gpu.isFenceComplete(pendingGpuFence)) {
+            if (gpu.hasActiveWorker()) {
+                gpu.wakeWorker();
+            } else {
+                // Direct/headless callers still make progress. Check the budget after each
+                // primitive rather than allowing a whole batch of expensive clears to overrun it.
+                long startNanos = System.nanoTime();
+                long budgetNanos = Math.min(activeSliceBudgetNanos, 1_000_000L);
+                for (int i = 0; i < 256 && !gpu.isFenceComplete(pendingGpuFence); i++) {
+                    if (gpu.tryTick(1) == 0 || System.nanoTime() - startNanos >= budgetNanos) break;
+                }
+            }
+        }
+        if (!gpu.isFenceComplete(pendingGpuFence)) return false;
+        pendingGpuFence = -1L;
+        return true;
+    }
+
+    private boolean pollGameFrame() {
+        if (!gameEngine.isFramePacingPending(frameTimeSupplier.getAsLong())) return true;
+        // Keyboard/mouse/timer handlers can run while the next frame waits for its deadline.
+        checkTimerTrigger();
+        checkAndDispatchInterrupt();
+        return inInterruptHandler;
     }
 
     synchronized void jitAPushVal(int rawSample) {

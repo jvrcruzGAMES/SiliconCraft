@@ -178,7 +178,7 @@ public class SocManufacturerBlockEntity extends BaseMachineBlockEntity {
 
                 ItemStack socStack = new ItemStack(ModItems.SOC.get());
                 socStack.set(ModDataComponents.SOC_DATA.get(), new SocData(
-                        chipData.instructions(),
+                        chipData.storedInstructions(),
                         totalRam,
                         romData.bytecode(),
                         false,

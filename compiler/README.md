@@ -66,7 +66,26 @@ OPTIONS:
     -q, --quiet             Suppress status output on success
 ```
 
-When compiling a project directory (`scc my_game -o build/my_game.sc`), `scc` also automatically bundles non-source asset files in that folder (textures, spritesheets, `.obj` models, text/data files) into `romfs` using relative paths, while skipping `.n2`/`.n`/`.asm`/`.s`/`.sc`/`.o`, `Makefile`, `CMakeLists.txt`, `README*`, hidden files, and `build`/`target`/`CMakeFiles` directories.
+When compiling a project directory (`scc my_game -o build/my_game.sc`), `scc` also automatically bundles non-source asset files in that folder (native `.sctex` textures/spritesheets, `.scmesh` models, text/data files) into `romfs` using relative paths, while skipping `.n2`/`.n`/`.asm`/`.s`/`.sc`/`.o`, `Makefile`, `CMakeLists.txt`, `README*`, hidden files, and `build`/`target`/`CMakeFiles` directories.
+
+### Game rendering and media assets
+
+In the current mod runtime, `game_begin(fps)` measures delta time and sets the frame budget. After presenting, `game_flip()` cooperatively yields until that budget expires; rendering a slow frame does not trigger a burst of catch-up frames. Use `game_begin(0)` for uncapped rendering. Input interrupt handlers can run during the pacing wait. GPU presentation allows one Game frame in flight and reuses its pixel buffer, so a slow GPU cannot accumulate full-canvas allocations. CPU-only presentation copies the finished canvas under the framebuffer lock.
+
+Load sprites and models once before the frame loop. Draw the scene and overlays into the Game canvas, then call `game_flip()` once per frame. Game rasterizes its canvas in software, including when a GPU handles presentation. Avoid mixing Glass drawing and Game canvas rendering within one frame: Game presents the entire canvas and replaces the GPU back buffer.
+
+The `romfs` filesystem stores arbitrary bytes, but Game now loads only native assets:
+
+| Asset | Loader | Runtime format |
+| --- | --- | --- |
+| Sprites/textures | `sprite_load(path)` / `sprite_load_handle(handle)` | SCTX v1 (`.sctex`): uncompressed ARGB32 pixels and an embedded sprite-sheet grid. |
+| 3D models | `g3d_load_model(path, scale, color)` | SCM3 v1 (`.scmesh`): float32 positions and indexed triangles in the engine's array layout. |
+| Text/custom data | `romfs_read_text()` / `romfs_read_bytes()` | UTF-8 text or arbitrary bytes interpreted by the guest. |
+| Audio | AudioKit sample APIs | Raw 8000 Hz mono unsigned 8-bit PCM. Game has no audio/video-container decoder. |
+
+Use the [Rust FormatMaster converter](../engine/game/formatmaster/README.md) to convert PNG/JPEG/BMP/GIF/TIFF/TGA/WebP/PNM/QOI images, legacy SCSP, and OBJ/STL/ASCII PLY models before packaging. The converter handles decoding and triangulation on the host. Game no longer decodes external image files, OBJ text, or legacy SCSP; merely renaming those files is insufficient. `g3d_load_obj()` remains a source alias for archived programs and accepts native SCM3 only. Both N2 compilers export `g3d_load_model()`.
+
+Sprites remain limited to 2048 × 2048 with 256 loaded at once; models to 65,536 vertices/triangles each and 256 loaded objects. The complete `ROMF` image, including its directory and paths, must fit in 16 MiB. See the [format specification and migration guide](../engine/game/formatmaster/README.md#game-api-and-migration) and [native asset example](../engine/game/examples/native-assets/README.md). Preserved release manuals remain descriptions of their original runtimes.
 
 ## Building with Make
 

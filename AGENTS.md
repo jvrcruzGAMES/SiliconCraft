@@ -186,3 +186,24 @@ A standalone, cycle-accurate Rust implementation of the SiliconCraft Virtual CPU
 - Controlify remains optional. The current physical controller (or the first GLFW fallback) feeds virtual pad 0; keyboard mappings still work independently. Suppress both physical buttons and axes in GUI cursor mode. Clear samples on disconnect, screen close, reset, and power-off.
 - `GamepadInputPacket` carries one complete sample, with clamping in `GamepadState`. Accept it only for the sender's open, valid `ComputerMenu`. Client polling runs on render frames (8 ms throttle) and GUI ticks, sends changes immediately, and refreshes once per second via `padSyncTicks`. The payload protocol is `1.5.0` (includes `DisplayFramePacket` off-tick streaming).
 - `GameControllerInputsTest` covers axis normalization, independent masks, VM execution/fault/reset behavior, and N2 lowering including runtime pad/axis expressions. JVM unit tests do not replace physical Controlify/GLFW controller testing.
+
+## 16. Game Rendering and Presentation
+
+- `game_begin(fps)` measures elapsed time using a monotonic clock and arms a frame budget. `game_flip()` presents once, then yields until that budget expires; nonpositive FPS disables pacing. Do not sleep or park inside Game instructions. Keyboard/mouse/timer interrupt handlers may run during pacing; `IRET` returns to the pending wait.
+- Game uses a CPU software canvas. GPU presentation uses `trySubmitPresentFrame` to atomically queue a full-canvas blit and swap only when two queue slots and the reusable presentation buffer are available. On refusal, `GFRAME FLIP` retries without advancing its result or frame counter.
+- Keep one Game presentation in flight. The CPU waits cooperatively on a command-completion fence, including dequeued/in-flight work, before reusing the pixel buffer or proceeding. Preserve `renderLock` -> `queueLock` / `frontBufferLock` ordering, and never take `renderLock` while holding `queueLock`.
+- `GameRenderingTest` covers deadlines, input responsiveness, JIT/interpreter yielding, full-queue retry, buffer ownership, and lifecycle behavior with a deterministic frame clock. The current media format and rendering notes live in `compiler/README.md`; preserve released documentation snapshot checksums.
+
+## 17. Native Game Assets and FormatMaster
+
+- Game image/model loaders accept only versioned SCTX (`.sctex`) and SCM3 (`.scmesh`) binary assets. Keep external image codecs and text/model parsing in the host-side Rust converter under `engine/game/formatmaster`, never in VM workers.
+- `GameAssetFormats` validates headers, exact lengths, bounded counts, frame grids, finite float32 positions and indices before registration. Data is little-endian and matches the engine arrays directly. Preserve strict validation and the 16 MiB ROMF package limit.
+- `g3d_load_model(path, scale_milli, color)` lowers to the existing `G3D` subop 1 in both N2 compilers. The old `g3d_load_obj` name is a source alias only and never decodes OBJ. `sprite_from_ram` remains available.
+- The format specification and migration guide are in `engine/game/formatmaster/README.md`. Keep its Rust encoder and JVM decoder synchronized, including shared binary fixtures and the current native asset example under `engine/game/examples/native-assets`. Gradle tracks these assets as test inputs. Preserve archived release snapshots and their checksums.
+- Run FormatMaster's Rust tests and build, compiler Rust tests, and the required Gradle/docs checks when changing asset formats or compiler bindings.
+
+## 18. Creative Hardware Instruction Sets
+
+- Creative chips and GPUs use `HardwareInstructionSets.ALL_AVAILABLE` (`["*"]`) as a persistent marker. `instructions()` / `features()` resolve the current CPU/GPU registries; `storedInstructions()` / `storedFeatures()` preserve the marker. Never serialize the resolved lists or flatten the creative chip's marker during SoC assembly.
+- Use `CreativeHardwareItems` factories for creative-tab and JEI variants. JEI registers them as separate subtypes/extra ingredients with creative-only information, rather than survival recipes. Normal manufactured hardware retains its explicit instruction list.
+- Cover component codecs, SoC assembly data, network serialization, and block-entity NBT persistence when changing this behavior; creative items already saved in worlds must retain support for future registered opcodes.

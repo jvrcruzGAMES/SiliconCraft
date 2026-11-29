@@ -7,11 +7,9 @@ import games.jvrcruz.siliconcraft.data.RomFs;
 import games.jvrcruz.siliconcraft.data.ScProjectFile;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import games.jvrcruz.siliconcraft.vm.VirtualGameEngine;
+import games.jvrcruz.siliconcraft.vm.GameAssetFormats;
 import org.junit.jupiter.api.Test;
 
-import javax.imageio.ImageIO;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -196,43 +194,28 @@ class RomFsAndGameEngineTest {
 
     @Test
     void gameEngineSprites2DPhysics3DRenderAndGpuPresentation() throws Exception {
-        byte[] pngBytes = createPngSpriteSheet32x16();
-        byte[] scspBytes = createScspSprite4x4(0xFFFF4422);
-        byte[] objBytes = """
-                v -0.5 -0.5  0.5
-                v  0.5 -0.5  0.5
-                v  0.5  0.5  0.5
-                v -0.5  0.5  0.5
-                v -0.5 -0.5 -0.5
-                v  0.5 -0.5 -0.5
-                v  0.5  0.5 -0.5
-                v -0.5  0.5 -0.5
-                f 1 2 3 4
-                f 2 6 7 3
-                f 6 5 8 7
-                f 5 1 4 8
-                f 4 3 7 8
-                f 5 6 2 1
-                """.getBytes(StandardCharsets.UTF_8);
+        byte[] textureBytes = createNativeSpriteSheet32x16();
+        byte[] rawTextureBytes = createNativeSprite4x4(0xFFFF4422);
+        byte[] meshBytes = java.nio.file.Files.readAllBytes(formatFixtures().resolve("crate.scmesh"));
 
         VirtualGameEngine engine = new VirtualGameEngine();
-        int pngId = engine.loadSpriteFromBytes(pngBytes);
-        assertTrue(pngId > 0);
-        assertEquals(2, engine.sliceSprite(pngId, 16, 16));
-        assertEquals(32, engine.querySprite(pngId, 1));
-        assertEquals(16, engine.querySprite(pngId, 2));
-        assertEquals(2, engine.querySprite(pngId, 3));
-        assertEquals(16, engine.querySprite(pngId, 4));
-        assertEquals(16, engine.querySprite(pngId, 5));
+        int textureId = engine.loadSpriteFromBytes(textureBytes);
+        assertTrue(textureId > 0);
+        assertEquals(2, engine.sliceSprite(textureId, 16, 16));
+        assertEquals(32, engine.querySprite(textureId, 1));
+        assertEquals(16, engine.querySprite(textureId, 2));
+        assertEquals(2, engine.querySprite(textureId, 3));
+        assertEquals(16, engine.querySprite(textureId, 4));
+        assertEquals(16, engine.querySprite(textureId, 5));
 
-        int scspId = engine.loadSpriteFromBytes(scspBytes);
-        assertTrue(scspId > 0);
-        assertEquals(4, engine.querySprite(scspId, 1));
+        int rawTextureId = engine.loadSpriteFromBytes(rawTextureBytes);
+        assertTrue(rawTextureId > 0);
+        assertEquals(4, engine.querySprite(rawTextureId, 1));
 
         // 2D physics: falling player lands on solid ground
         int ground = engine.spawn2DRect(0, 400, 960, 40, 0xFF226633, "solid");
         engine.set2DBody(ground, 1, 0, 0, 0);
-        int hero = engine.spawn2DSprite(100, 340, pngId, 32, 32, "hero");
+        int hero = engine.spawn2DSprite(100, 340, textureId, 32, 32, "hero");
         engine.set2DBody(hero, 1, 1000, 0, 0);
         engine.set2DGravity(1200);
         for (int i = 0; i < 30; i++) {
@@ -242,7 +225,7 @@ class RomFsAndGameEngineTest {
         assertEquals(368, engine.get2DProp(hero, 2)); // 400 - 32
 
         // 3D render + transparent 2D overlay + opaque white clear check
-        int cube = engine.loadObjMesh(objBytes, 1500, 0xFF33AAFF);
+        int cube = engine.loadNativeMesh(meshBytes, 1500, 0xFF33AAFF);
         assertTrue(cube > 0);
         engine.set3DRot(cube, 20, 35, 0);
         int tris = engine.render3D(0xFF102030);
@@ -271,7 +254,7 @@ class RomFsAndGameEngineTest {
         cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 512, gpuAsm.bytecode(), false, 0);
         cpu.configureGpu(true, "GPU", 64 * 1024, 2);
         cpu.powerOn();
-        cpu.tick(100);
+        for (int i = 0; i < 64 && cpu.getState() == VirtualCpu.State.RUNNING; i++) cpu.tick(100);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
         assertEquals(1, cpu.getDisplayMode());
         int[] gpuFront = cpu.getGpu().getFrontBuffer();
@@ -281,27 +264,12 @@ class RomFsAndGameEngineTest {
 
     @Test
     void n2GameLibraryCompilesAndExecutesInInterpreterAndJit() throws Exception {
-        byte[] pngBytes = createPngSpriteSheet32x16();
-        byte[] objBytes = """
-                v -0.5 -0.5  0.5
-                v  0.5 -0.5  0.5
-                v  0.5  0.5  0.5
-                v -0.5  0.5  0.5
-                v -0.5 -0.5 -0.5
-                v  0.5 -0.5 -0.5
-                v  0.5  0.5 -0.5
-                v -0.5  0.5 -0.5
-                f 1 2 3 4
-                f 2 6 7 3
-                f 6 5 8 7
-                f 5 1 4 8
-                f 4 3 7 8
-                f 5 6 2 1
-                """.getBytes(StandardCharsets.UTF_8);
+        byte[] textureBytes = createNativeSpriteSheet32x16();
+        byte[] meshBytes = java.nio.file.Files.readAllBytes(formatFixtures().resolve("crate.scmesh"));
 
         byte[] romfs = RomFs.encode(Map.of(
-                "assets/hero.png", pngBytes,
-                "assets/crate.obj", objBytes,
+                "assets/hero.sctex", textureBytes,
+                "assets/crate.scmesh", meshBytes,
                 "assets/level.txt", "LEVEL 1".getBytes(StandardCharsets.UTF_8)
         ));
 
@@ -316,14 +284,14 @@ class RomFsAndGameEngineTest {
                     println(romfs_size(h))
                     println(romfs_read_text(h, 0, 16))
 
-                    local sid = sprite_load("assets/hero.png")
+                    local sid = sprite_load("assets/hero.sctex")
                     local frames = sprite_slice(sid, 16, 16)
                     println(frames)
                     println(sprite_width(sid))
 
                     g3d_cam_pos(0, 1000, 4000)
                     g3d_cam_look(0, 0, 0)
-                    local obj = g3d_load_obj("assets/crate.obj", 1400, 0xFF33AAFF)
+                    local obj = g3d_load_model("assets/crate.scmesh", 1400, 0xFF33AAFF)
                     g3d_rot(obj, 20, 35, 0)
 
                     k2d_gravity(1000)
@@ -363,7 +331,10 @@ class RomFsAndGameEngineTest {
             cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, assembled.bytecode(), false, 0);
             cpu.loadBinaryImage(assembled.bytecode(), romfs);
             cpu.powerOn();
+            var frameClock = new java.util.concurrent.atomic.AtomicLong();
+            cpu.setFrameTimeSupplier(frameClock::get);
             for (int t = 0; t < 20 && cpu.getState() == VirtualCpu.State.RUNNING; t++) {
+                frameClock.addAndGet(20_000_000L);
                 cpu.tick(10_000);
             }
 
@@ -383,30 +354,46 @@ class RomFsAndGameEngineTest {
         assertTrue(docAsm.success(), docAsm.errors().toString());
         VirtualCpu asmCpu = new VirtualCpu();
         asmCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, docAsm.bytecode(), false, 0);
-        asmCpu.loadBinaryImage(docAsm.bytecode(), romfs);
+        asmCpu.loadBinaryImage(docAsm.bytecode(), RomFs.encode(Map.of(
+                "assets/hero.png", textureBytes, "assets/crate.obj", meshBytes,
+                "assets/level.txt", "LEVEL 1".getBytes(StandardCharsets.UTF_8))));
         asmCpu.powerOn();
-        asmCpu.tick(500);
+        var asmClock = new java.util.concurrent.atomic.AtomicLong();
+        asmCpu.setFrameTimeSupplier(asmClock::get);
+        for (int i = 0; i < 64 && asmCpu.getState() == VirtualCpu.State.RUNNING; i++) {
+            asmClock.addAndGet(20_000_000L);
+            asmCpu.tick(500);
+        }
         assertEquals(VirtualCpu.State.HALTED, asmCpu.getState(), asmCpu.getErrorMessage());
         assertEquals(1, asmCpu.getDisplayMode());
     }
 
-    private static byte[] createPngSpriteSheet32x16() throws Exception {
-        BufferedImage img = new BufferedImage(32, 16, BufferedImage.TYPE_INT_ARGB);
-        for (int y = 0; y < 16; y++) {
-            for (int x = 0; x < 32; x++) {
-                img.setRGB(x, y, x < 16 ? 0xFF00CCFF : 0xFFFF33CC);
-            }
-        }
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        assertTrue(ImageIO.write(img, "png", baos));
-        return baos.toByteArray();
+    @Test
+    void gameRuntimeRejectsExternalImagesObjAndLegacySpriteContainers() throws Exception {
+        VirtualGameEngine engine = new VirtualGameEngine();
+        assertEquals(-1, engine.loadSpriteFromBytes(java.nio.file.Files.readAllBytes(formatFixtures().resolve("hero.png"))));
+        assertEquals(-1, engine.loadNativeMesh(java.nio.file.Files.readAllBytes(formatFixtures().resolve("crate.obj")), 1000, 0xffffffff));
+        assertEquals(-1, engine.loadSpriteFromBytes(new byte[]{'S', 'C', 'S', 'P', 1, 0, 0, 0}));
     }
 
-    private static byte[] createScspSprite4x4(int color) {
-        ByteBuffer bb = ByteBuffer.allocate(16 + 16 * 4).order(ByteOrder.LITTLE_ENDIAN);
-        bb.putInt(VirtualGameEngine.SCSP_MAGIC);
+    private static java.nio.file.Path formatFixtures() {
+        return java.nio.file.Path.of("engine/game/formatmaster/tests/fixtures");
+    }
+
+    private static byte[] createNativeSpriteSheet32x16() throws Exception {
+        return java.nio.file.Files.readAllBytes(formatFixtures().resolve("hero.sctex"));
+    }
+
+    private static byte[] createNativeSprite4x4(int color) {
+        ByteBuffer bb = ByteBuffer.allocate(32 + 16 * 4).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(GameAssetFormats.TEXTURE_MAGIC);
+        bb.putShort((short) 1);
+        bb.putShort((short) 32);
         bb.putInt(4);
         bb.putInt(4);
+        bb.putInt(4);
+        bb.putInt(4);
+        bb.putInt(1);
         bb.putInt(0);
         for (int i = 0; i < 16; i++) {
             bb.putInt(color);

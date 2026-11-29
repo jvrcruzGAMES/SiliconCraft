@@ -1746,7 +1746,7 @@ public class N2CodeGenerator {
                 }
                 emit("G3D A, 0, 2, [_tmp_g0], [_tmp_g1], [_tmp_g2], [_tmp_g3]", "G3D");
             }
-            case "g3d_load_obj" -> {
+            case "g3d_load_model", "g3d_load_obj" -> {
                 needsGpuTriScratch = true;
                 for (int i = 0; i < 3; i++) {
                     generateExpression(args.get(i));
