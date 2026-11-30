@@ -21,6 +21,7 @@ public final class VirtualGameEngine {
     public static final int MAX_SPRITES = 256;
     public static final int MAX_SPRITE_DIM = 2048;
     public static final int MAX_SPRITE_PIXELS = 4_194_304;
+    public static final int MAX_LOADED_SPRITE_PIXELS = 16_777_216;
     public static final int MAX_2D_ENTITIES = 1024;
     public static final int MAX_3D_OBJECTS = 256;
     public static final int MAX_OBJ_VERTICES = 65_536;
@@ -47,6 +48,8 @@ public final class VirtualGameEngine {
         final int width;
         final int height;
         final int[] pixels;
+        final GameAssetFormats.Sheet sheet;
+        final int pixelCount;
         int frameW;
         int frameH;
         int cols = 1;
@@ -58,13 +61,27 @@ public final class VirtualGameEngine {
             this.width = width;
             this.height = height;
             this.pixels = pixels;
+            this.pixelCount = pixels.length;
+            this.sheet = null;
             this.frameW = width;
             this.frameH = height;
+        }
+
+        Sprite(int id, GameAssetFormats.Sheet sheet) {
+            this.id = id;
+            this.sheet = sheet;
+            this.pixelCount = sheet.frames().stream().mapToInt(frame -> frame.pixels().length).sum();
+            var first = sheet.frames().getFirst();
+            this.width = this.frameW = first.width();
+            this.height = this.frameH = first.height();
+            this.pixels = null;
+            this.frameCount = sheet.frames().size();
         }
     }
 
     private final Map<Integer, Sprite> sprites = new LinkedHashMap<>();
     private int nextSpriteId = 1;
+    private int loadedSpritePixels = 0;
 
     // 2D Kaboom-style entities
     private static final class Entity2D {
@@ -181,6 +198,7 @@ public final class VirtualGameEngine {
     public void reset() {
         Arrays.fill(canvas, 0xFF051009);
         sprites.clear();
+        loadedSpritePixels = 0;
         nextSpriteId = 1;
         reset2D();
         reset3D();
@@ -416,6 +434,16 @@ public final class VirtualGameEngine {
 
     public int loadSpriteFromBytes(byte[] raw) {
         if (sprites.size() >= MAX_SPRITES) return -1;
+        if (raw != null && raw.length >= 4 && java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt() == GameAssetFormats.SHEET_MAGIC) {
+            GameAssetFormats.Sheet sheet = GameAssetFormats.decodeSheet(raw);
+            if (sheet == null) return -1;
+            int pixels = sheet.frames().stream().mapToInt(frame -> frame.pixels().length).sum();
+            if (pixels > MAX_LOADED_SPRITE_PIXELS - loadedSpritePixels) return -1;
+            int id = nextSpriteId++;
+            sprites.put(id, new Sprite(id, sheet));
+            loadedSpritePixels += pixels;
+            return id;
+        }
         GameAssetFormats.Texture texture = GameAssetFormats.decodeTexture(raw);
         if (texture == null) return -1;
         int id = registerSprite(texture.width(), texture.height(), texture.pixels());
@@ -437,14 +465,16 @@ public final class VirtualGameEngine {
     }
 
     private int registerSprite(int w, int h, int[] px) {
+        if (px.length > MAX_LOADED_SPRITE_PIXELS - loadedSpritePixels) return -1;
         int id = nextSpriteId++;
         sprites.put(id, new Sprite(id, w, h, px));
+        loadedSpritePixels += px.length;
         return id;
     }
 
     public int sliceSprite(int spriteId, int frameW, int frameH) {
         Sprite s = sprites.get(spriteId);
-        if (s == null || frameW <= 0 || frameH <= 0 || frameW > s.width || frameH > s.height) {
+        if (s == null || s.sheet != null || frameW <= 0 || frameH <= 0 || frameW > s.width || frameH > s.height) {
             return -1;
         }
         s.frameW = frameW;
@@ -480,6 +510,14 @@ public final class VirtualGameEngine {
         int srcOriginY = (frameIdx / s.cols) * s.frameH;
         int fw = s.frameW;
         int fh = s.frameH;
+        int sourceWidth = s.width;
+        int[] sourcePixels = s.pixels;
+        if (s.sheet != null) {
+            var texture = s.sheet.frames().get(frameIdx);
+            srcOriginX = 0; srcOriginY = 0;
+            fw = sourceWidth = texture.width(); fh = texture.height();
+            sourcePixels = texture.pixels();
+        }
         boolean centered = (flags & FLAG_CENTER) != 0;
         boolean applyTint = tint != 0 && tint != -1;
         int tintR = (tint >>> 16) & 0xFF;
@@ -498,11 +536,11 @@ public final class VirtualGameEngine {
 
             for (int py = yStart; py < yEnd; py++) {
                 int sy = srcOriginY + (flipY ? (fh - 1 - py) : py);
-                int srcRow = sy * s.width + srcOriginX;
+                int srcRow = sy * sourceWidth + srcOriginX;
                 int dstRow = (dy + py) * WIDTH + dx;
                 for (int px = xStart; px < xEnd; px++) {
                     int sx = flipX ? (fw - 1 - px) : px;
-                    int c = s.pixels[srcRow + sx];
+                    int c = sourcePixels[srcRow + sx];
                     if (applyTint) c = applyTint(c, tintR, tintG, tintB);
                     blendPixel(dstRow + px, c);
                 }
@@ -546,7 +584,7 @@ public final class VirtualGameEngine {
                 if (ix < 0 || ix >= fw || iy < 0 || iy >= fh) continue;
                 int sx = srcOriginX + (flipX ? (fw - 1 - ix) : ix);
                 int sy = srcOriginY + (flipY ? (fh - 1 - iy) : iy);
-                int c = s.pixels[sy * s.width + sx];
+                int c = sourcePixels[sy * sourceWidth + sx];
                 if (applyTint) c = applyTint(c, tintR, tintG, tintB);
                 blendPixel(dstRow + px, c);
             }
@@ -571,12 +609,31 @@ public final class VirtualGameEngine {
     }
 
     public int freeSprite(int spriteId) {
-        return sprites.remove(spriteId) != null ? 1 : 0;
+        Sprite sprite = sprites.remove(spriteId);
+        if (sprite == null) return 0;
+        loadedSpritePixels -= sprite.pixelCount;
+        return 1;
+    }
+
+    public int querySpriteFrame(int spriteId, int frame, int property) {
+        Sprite sprite = sprites.get(spriteId);
+        if (sprite == null) return -1;
+        if (sprite.sheet == null) return switch (property) {
+            case 0 -> sprite.frameW; case 1 -> sprite.frameH; case 2 -> 0; default -> -1;
+        };
+        int index = Math.floorMod(frame, sprite.frameCount);
+        return switch (property) {
+            case 0 -> sprite.sheet.frames().get(index).width();
+            case 1 -> sprite.sheet.frames().get(index).height();
+            case 2 -> sprite.sheet.durations().get(index);
+            default -> -1;
+        };
     }
 
     public int clearSprites() {
         int count = sprites.size();
         sprites.clear();
+        loadedSpritePixels = 0;
         return count;
     }
 

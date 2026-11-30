@@ -543,6 +543,9 @@ fn build_libraries() -> (HashMap<String, HashMap<String, SymbolInfo>>, HashMap<S
         ("sprite_width", 1),
         ("sprite_height", 1),
         ("sprite_frames", 1),
+        ("sprite_frame_width", 2),
+        ("sprite_frame_height", 2),
+        ("sprite_frame_duration", 2),
         ("sprite_free", 1),
         ("sprite_clear", 0),
         ("k2d_rect", 6),
@@ -636,6 +639,19 @@ fn build_libraries() -> (HashMap<String, HashMap<String, SymbolInfo>>, HashMap<S
     }
     for alias in ["Game", "game", "lib/game", "engine", "lib/engine"] {
         libraries.insert(alias.to_string(), game.clone());
+    }
+
+    let mut compress = HashMap::new();
+    for algorithm in ["zstd", "lzma", "gzip", "zlib", "deflate"] {
+        add_func(&mut compress, &format!("{}_compress", algorithm), 4, "Compress");
+        add_func(&mut compress, &format!("{}_decompress", algorithm), 4, "Compress");
+    }
+    for (name, value) in [("COMPRESS_INVALID_ARGUMENT", -1), ("COMPRESS_OUTPUT_TOO_SMALL", -2),
+        ("COMPRESS_INVALID_DATA", -3), ("COMPRESS_CANCELLED", -4), ("COMPRESS_BUSY", -5), ("COMPRESS_MAX_BYTES", 16 * 1024 * 1024)] {
+        add_const(&mut compress, name, value, "Compress");
+    }
+    for alias in ["Compress", "compress", "lib/compress"] {
+        libraries.insert(alias.to_string(), compress.clone());
     }
 
     for lib_map in libraries.values() {

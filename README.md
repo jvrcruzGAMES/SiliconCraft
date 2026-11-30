@@ -42,7 +42,7 @@ Design your own silicon chips and GPUs from silicon powder, assemble modular per
 ---
 
 ### 💾 Memory Forge, Project Manager & External Compiler (`scc`)
-- **External N2 Compiler (`compiler/`)**: Compile `.n2` and `.asm`/`.s` projects offline into portable `.sc` packages (`SCPK` v3 with optional **`romfs`** asset bundling for native `.sctex` sprites/textures and `.scmesh` 3D models) with CLI, **Make**, and **CMake** support ([compiler docs](docs/versions/0.2.0/docs/n-language/n2/compiler.md), [Game Engine guide](docs/versions/0.2.0/docs/n-language/n2/games.md)). Note that legacy N1 (`.n`) is discontinued as of 0.2.0.
+- **External N2 Compiler (`compiler/`)**: Compile `.n2` and `.asm`/`.s` projects offline into portable `.sc` packages (`SCPK` v3 with optional **`romfs`** asset bundling for native `.sctex` sprites/textures, Zstd `.scsht` spritesheets, and `.scmesh` 3D models) with CLI, **Make**, and **CMake** support ([compiler docs](docs/versions/0.2.0/docs/n-language/n2/compiler.md), [Game Engine guide](docs/versions/0.2.0/docs/n-language/n2/games.md)). Note that legacy N1 (`.n`) is discontinued as of 0.2.0.
 - **Project Manager**: Upload `.sc` packages (with automatic compression and chunked upload for large projects and bundled `romfs` assets), rename, or remove programs from your world library.
 - **Memory Forge**: Construct high-capacity RAM sticks (2,048 KB each) and solid-state drives (Flash drives and high-throughput NVMe SSDs).
 - **Programmer**:
@@ -55,9 +55,11 @@ Design your own silicon chips and GPUs from silicon powder, assemble modular per
 ### 🎮 `<Game>` 2D & 3D Game Engine
 - **Kaboom.js-Style 2D Engine (`k2d_*`)**: Entities, tags, AABB collisions, gravity, bounce/drag physics, layered sprites, and 2D camera follow/shake/zoom.
 - **Three.js-Style 3D Engine (`g3d_*`)**: Perspective camera, ambient/directional lighting, primitive meshes, native `.scmesh` model loading from `romfs`, and Z-buffered triangle rasterization.
-- **Embedded Read-Only Filesystem (`romfs`)**: Pack `.sctex` spritesheets, `.scmesh` models, and data files inside `.sc` packages (`RFS*` opcodes) with full support across ROM boots and `SEXEC` drive chainloads. See the [Game Engine guide](docs/versions/0.2.0/docs/n-language/n2/games.md).
+- **Embedded Read-Only Filesystem (`romfs`)**: Pack `.sctex` textures, `.scsht` spritesheets, `.scmesh` models, and data files inside `.sc` packages (`RFS*` opcodes) with full support across ROM boots and `SEXEC` drive chainloads. See the [Game Engine guide](docs/versions/0.2.0/docs/n-language/n2/games.md).
 - **Native Asset Conversion**: [Rust FormatMaster](engine/game/formatmaster/README.md) converts source images and OBJ/STL/ASCII PLY models into directly loadable native formats. External image/model decoding runs on the host.
 - **Cooperative Frame Pacing**: `game_begin(fps)` and `game_flip()` pace rendering while allowing input interrupts to run. GPU presentation keeps one Game frame in flight and reuses its pixel buffer. See [current rendering behavior and accepted media formats](compiler/README.md#game-rendering-and-media-assets).
+
+The [`<Compress>` library](engine/compress/README.md) exposes Zstd, LZMA, gzip, zlib, and raw DEFLATE operations on caller-owned byte buffers through the existing `INT` instruction. Filesystem integration belongs to guest programs. [SCSHT spritesheets](engine/game/formatmaster/README.md#scsht-scsht) contain a manifest and independent Zstd-compressed SCTX frames.
 
 The creative tab and JEI include **Creative Silicon Chip** and **Creative GPU** variants. These resolve every available CPU/GPU opcode automatically, including instructions added in later updates. This capability survives chip-to-SoC assembly and world saves. Survival-crafted hardware retains its selected instruction set.
 

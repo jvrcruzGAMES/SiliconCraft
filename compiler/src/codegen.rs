@@ -1251,7 +1251,7 @@ impl CodeGenerator {
             return;
         }
 
-        if symbol.library == "Game" && args.len() != symbol.arity {
+        if (symbol.library == "Game" || symbol.library == "Compress") && args.len() != symbol.arity {
             self.errors.push(format!(
                 "Line {}:{}: {} expects {} arguments",
                 line, col, name, symbol.arity
@@ -1264,6 +1264,15 @@ impl CodeGenerator {
             return;
         }
 
+        if symbol.library == "Compress" {
+            for arg in args { self.generate_expression(arg); self.emit_req("PUSH A", "PUSH"); }
+            for reg in ["D", "C", "B", "A"] { self.emit_req(&format!("POP {}", reg), "POP"); }
+            let algorithm = name.split('_').next().unwrap_or("");
+            let index = ["zstd", "lzma", "gzip", "zlib", "deflate"].iter().position(|v| *v == algorithm).unwrap();
+            let vector = 0x1000 + index * 2 + usize::from(name.ends_with("_decompress"));
+            self.emit_req(&format!("INT {}", vector), "INT");
+            return;
+        }
         match name {
             "print" | "println" => {
                 if let Some(arg) = args.first() {
@@ -1889,6 +1898,9 @@ impl CodeGenerator {
             "sprite_width" => self.emit_game_query("GSPRITE", 4, 1, args),
             "sprite_height" => self.emit_game_query("GSPRITE", 4, 2, args),
             "sprite_frames" => self.emit_game_query("GSPRITE", 4, 3, args),
+            "sprite_frame_width" => self.emit_game_op("GSPRITE", 7, args),
+            "sprite_frame_height" => self.emit_game_op("GSPRITE", 8, args),
+            "sprite_frame_duration" => self.emit_game_op("GSPRITE", 9, args),
             "sprite_free" => self.emit_game_op("GSPRITE", 5, args),
             "sprite_clear" => self.emit_game_op("GSPRITE", 6, args),
             // <Game>: Kaboom.js 2D Entities, Physics & Camera

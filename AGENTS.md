@@ -196,7 +196,7 @@ A standalone, cycle-accurate Rust implementation of the SiliconCraft Virtual CPU
 
 ## 17. Native Game Assets and FormatMaster
 
-- Game image/model loaders accept only versioned SCTX (`.sctex`) and SCM3 (`.scmesh`) binary assets. Keep external image codecs and text/model parsing in the host-side Rust converter under `engine/game/formatmaster`, never in VM workers.
+- Game image/model loaders accept only versioned SCTX (`.sctex`), SCSHT (`.scsht`) and SCM3 (`.scmesh`) binary assets. Keep external image codecs and text/model parsing in the host-side Rust converter under `engine/game/formatmaster`, never in VM workers.
 - `GameAssetFormats` validates headers, exact lengths, bounded counts, frame grids, finite float32 positions and indices before registration. Data is little-endian and matches the engine arrays directly. Preserve strict validation and the 16 MiB ROMF package limit.
 - `g3d_load_model(path, scale_milli, color)` lowers to the existing `G3D` subop 1 in both N2 compilers. The old `g3d_load_obj` name is a source alias only and never decodes OBJ. `sprite_from_ram` remains available.
 - The format specification and migration guide are in `engine/game/formatmaster/README.md`. Keep its Rust encoder and JVM decoder synchronized, including shared binary fixtures and the current native asset example under `engine/game/examples/native-assets`. Gradle tracks these assets as test inputs. Preserve archived release snapshots and their checksums.
@@ -207,3 +207,11 @@ A standalone, cycle-accurate Rust implementation of the SiliconCraft Virtual CPU
 - Creative chips and GPUs use `HardwareInstructionSets.ALL_AVAILABLE` (`["*"]`) as a persistent marker. `instructions()` / `features()` resolve the current CPU/GPU registries; `storedInstructions()` / `storedFeatures()` preserve the marker. Never serialize the resolved lists or flatten the creative chip's marker during SoC assembly.
 - Use `CreativeHardwareItems` factories for creative-tab and JEI variants. JEI registers them as separate subtypes/extra ingredients with creative-only information, rather than survival recipes. Normal manufactured hardware retains its explicit instruction list.
 - Cover component codecs, SoC assembly data, network serialization, and block-entity NBT persistence when changing this behavior; creative items already saved in worlds must retain support for future registered opcodes.
+
+## 19. SCSHT and Compress
+
+- SCSHT (`.scsht`, magic `SCSH`) stores a binary manifest and separate SCTX frame sections, each compressed with Zstandard. Never build a runtime atlas. Validate directory coverage, counts, sizes, dimensions, flags and durations before decoding sections. Bounds: 1024 frames, 16 MiB stored, 64 MiB decoded; the shared loaded-sprite pixel budget is 64 MiB.
+- Manifest offsets are relative to the SCTX-section region, not the file or manifest. Keep Rust FormatMaster and JVM validation synchronized through shared fixtures. `sprite_frame_width/height/duration(id, frame)` use existing GSPRITE subops 7/8/9; `sprite_slice` rejects independent-frame sheets.
+- `<Compress>` uses reserved fallback software-interrupt vectors `0x1000..0x1009` through existing `INT`, with A/B/C/D source/length/destination/capacity and result in A. No new CPU opcodes. Registered guest IVT handlers retain precedence.
+- `ByteCompression` services run on a bounded daemon pool and operate only on copied bytes, never guest RAM/world references. The CPU yields while pending and commits output atomically under executionLock. Pending calls keep PC at INT and input registers intact so saves can replay after reload. Cancel pending jobs on reset/power-off and stop the pool on shared worker shutdown.
+- Bundle zstd-jni and XZ for Java through jarJar. Zstd is shared by native sheets and Compress. Expose standard Zstd, LZMA-alone, gzip, zlib and raw DEFLATE streams with explicit output limits; do not add filesystem behavior to the compression APIs. See `engine/compress/README.md` for ABI/errors and FormatMaster's README for the container spec.

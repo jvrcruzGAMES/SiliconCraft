@@ -398,6 +398,10 @@ fn emits_64bit_scbc_instructions_and_segments() {
 
 #[test]
 fn compiles_game_engine_n2_and_bundles_romfs_assets() {
+    let sheet = compile_path(&repo_root().join("engine/game/examples/compressed-sprites"), &default_opts())
+        .expect("independent spritesheet example must compile");
+    let sheet_info = inspect_sc_summary(&sheet.package.to_bytes().unwrap()).unwrap();
+    assert!(sheet_info.contains("assets/hero.scsht"));
     let native = compile_path(&repo_root().join("engine/game/examples/native-assets"), &default_opts())
         .expect("native Game example must compile with g3d_load_model");
     let native_info = inspect_sc_summary(&native.package.to_bytes().expect("serialize native Game example"))
@@ -479,5 +483,20 @@ end
     assert!(cli_info.contains("data/level1.dat"));
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn compress_library_uses_existing_int_abi_and_validates_arity() {
+    let example = fs::read_to_string(repo_root().join("engine/compress/examples/roundtrip.n2")).unwrap();
+    let result = compile_n2_source(&example, "roundtrip.n2", "roundtrip.sc").expect("Compress example must compile");
+    assert!(result.package.required_instructions.contains("INT"));
+    assert!(!result.package.required_instructions.contains("GMATH"));
+    for algorithm in ["zstd", "lzma", "gzip", "zlib", "deflate"] {
+        let source = format!("import <Compress>\nfunc main()\n local n = {algorithm}_compress(100 + 1, 4, 200 + 2, 128)\n local m = {algorithm}_decompress(202, n, 500, 4)\nend\n");
+        let result = compile_n2_source(&source, "test.n2", "test.sc").expect("all codec wrappers must compile");
+        assert!(result.package.required_instructions.contains("INT"));
+        let invalid = format!("import <Compress>\nfunc main()\n {algorithm}_compress(1)\nend\n");
+        assert!(compile_n2_source(&invalid, "bad.n2", "bad.sc").is_err());
+    }
 }
 

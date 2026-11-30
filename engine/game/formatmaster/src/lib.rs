@@ -1,4 +1,5 @@
 pub mod models;
+pub mod sheet;
 
 use std::path::Path;
 
@@ -27,6 +28,7 @@ pub struct Mesh {
 pub enum Asset {
     Texture(Texture),
     Mesh(Mesh),
+    Sheet(sheet::Sheet),
 }
 
 fn word(raw: &[u8], offset: usize) -> u32 {
@@ -145,6 +147,7 @@ impl Asset {
         match self {
             Self::Texture(_) => "sctex",
             Self::Mesh(_) => "scmesh",
+            Self::Sheet(_) => "scsht",
         }
     }
 
@@ -152,11 +155,16 @@ impl Asset {
         match self {
             Self::Texture(t) => t.encode(),
             Self::Mesh(m) => m.encode(),
+            Self::Sheet(s) => s.encode(),
         }
     }
 
     pub fn summary(&self) -> String {
         match self {
+            Self::Sheet(s) => format!(
+                "SCSHT v1: {} independent SCTX frame(s), Zstandard sections",
+                s.frames.len()
+            ),
             Self::Texture(t) => format!(
                 "SCTX v1: {}x{}, frames {}x{}, {} frame(s), ARGB8888",
                 t.width,
@@ -175,6 +183,9 @@ impl Asset {
 }
 
 pub fn decode_native(raw: &[u8]) -> Result<Asset> {
+    if raw.get(..4) == Some(b"SCSH") {
+        return sheet::decode(raw).map(Asset::Sheet);
+    }
     if raw.len() < HEADER || raw[4..8] != [1, 0, HEADER as u8, 0] {
         return Err("invalid native asset header/version".into());
     }
@@ -241,7 +252,8 @@ pub fn decode_native(raw: &[u8]) -> Result<Asset> {
 pub fn supported(path: &Path) -> bool {
     matches!(
         extension(path).as_str(),
-        "sctex"
+        "scsht"
+            | "sctex"
             | "scmesh"
             | "scsp"
             | "png"
@@ -280,7 +292,9 @@ pub fn convert(path: &Path, frame_size: Option<(u32, u32)>, scale: f32) -> Resul
     }
     let ext = extension(path);
     let mut asset = match ext.as_str() {
-        "sctex" | "scmesh" => decode_native(&std::fs::read(path).map_err(|e| e.to_string())?)?,
+        "sctex" | "scmesh" | "scsht" => {
+            decode_native(&std::fs::read(path).map_err(|e| e.to_string())?)?
+        }
         "obj" | "stl" | "ply" => Asset::Mesh(models::load(path)?),
         "scsp" => {
             let raw = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -329,6 +343,12 @@ pub fn convert(path: &Path, frame_size: Option<(u32, u32)>, scale: f32) -> Resul
         }
     };
     match &mut asset {
+        Asset::Sheet(sheet) => {
+            if frame_size.is_some() || scale != 1.0 {
+                return Err("native sheets already contain independent frames".into());
+            }
+            sheet.validate()?;
+        }
         Asset::Texture(texture) => {
             if scale != 1.0 {
                 return Err("--scale applies to models only".into());

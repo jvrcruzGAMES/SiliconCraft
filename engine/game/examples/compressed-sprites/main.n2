@@ -1,0 +1,24 @@
+import <std>
+import <Game>
+
+func main()
+    local sprite = sprite_load("assets/hero.scsht")
+    println(sprite_frames(sprite))
+    local frame = 0
+    local elapsed = 0
+    local tick = 0
+    while tick < 180 do
+        local dt = game_begin(60)
+        elapsed = elapsed + dt
+        local duration = sprite_frame_duration(sprite, frame)
+        if elapsed >= duration then
+            elapsed = elapsed - duration
+            frame = (frame + 1) % sprite_frames(sprite)
+        end
+        game_clear(0xFF10182C)
+        sprite_draw_ex(sprite, 160, 80, frame, 6000, 6000, 0, COLOR_WHITE, 0)
+        game_text(40, 240, "INDEPENDENT ZSTD FRAMES", COLOR_WHITE, 2)
+        game_flip()
+        tick = tick + 1
+    end
+end

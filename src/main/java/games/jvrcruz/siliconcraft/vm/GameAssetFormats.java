@@ -2,16 +2,23 @@ package games.jvrcruz.siliconcraft.vm;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Native, uncompressed Game assets. See engine/game/formatmaster/README.md for the wire layout. */
 public final class GameAssetFormats {
     public static final int TEXTURE_MAGIC = 0x58544353; // SCTX
     public static final int MESH_MAGIC = 0x334d4353; // SCM3
+    public static final int SHEET_MAGIC = 0x48534353; // SCSH
+    public static final int MAX_SHEET_FRAMES = 1024;
+    public static final int MAX_SHEET_BYTES = 64 * 1024 * 1024;
     public static final int VERSION = 1;
     public static final int HEADER_BYTES = 32;
 
     public record Texture(int width, int height, int frameWidth, int frameHeight, int[] pixels) {}
     public record Mesh(float[] x, float[] y, float[] z, int[] i0, int[] i1, int[] i2) {}
+    public record Sheet(List<Texture> frames, List<Integer> durations) {}
 
     private GameAssetFormats() {}
 
@@ -37,6 +44,53 @@ public final class GameAssetFormats {
         int[] pixels = new int[(int) count];
         data.asIntBuffer().get(pixels);
         return new Texture(width, height, frameWidth, frameHeight, pixels);
+    }
+
+    /** Manifest and each SCTX section are independent Zstandard frames; there is no atlas. */
+    public static Sheet decodeSheet(byte[] raw) {
+        ByteBuffer data = header(raw, SHEET_MAGIC);
+        if (data == null || raw.length > 16 * 1024 * 1024) return null;
+        int count = data.getInt(), storedManifest = data.getInt(), manifestSize = data.getInt();
+        int totalSize = data.getInt(), fileSize = data.getInt(), flags = data.getInt();
+        if (count <= 0 || count > MAX_SHEET_FRAMES || storedManifest <= 0
+                || manifestSize != 16 + count * 32 || (long) HEADER_BYTES + storedManifest > raw.length
+                || totalSize < manifestSize || totalSize > MAX_SHEET_BYTES || fileSize != raw.length || flags != 1) return null;
+        try {
+            byte[] manifest = ByteCompression.decompress(0,
+                    java.util.Arrays.copyOfRange(raw, HEADER_BYTES, HEADER_BYTES + storedManifest), manifestSize);
+            if (manifest.length != manifestSize) return null;
+            ByteBuffer entries = ByteBuffer.wrap(manifest).order(ByteOrder.LITTLE_ENDIAN);
+            if (entries.getInt() != 0x464d4353 || entries.getShort() != 1 || entries.getShort() != 32
+                    || entries.getInt() != count || entries.getInt() != 0) return null;
+            int[] offsets = new int[count], sizes = new int[count], decodedSizes = new int[count];
+            int[] widths = new int[count], heights = new int[count], durations = new int[count];
+            int base = HEADER_BYTES + storedManifest;
+            long cursor = 0, decodedTotal = manifestSize;
+            for (int i = 0; i < count; i++) {
+                int id = entries.getInt();
+                offsets[i] = entries.getInt(); sizes[i] = entries.getInt(); decodedSizes[i] = entries.getInt();
+                widths[i] = entries.getInt(); heights[i] = entries.getInt(); durations[i] = entries.getInt();
+                int entryFlags = entries.getInt();
+                if (id != i || offsets[i] != cursor || sizes[i] <= 0 || base + cursor + sizes[i] > raw.length
+                        || widths[i] <= 0 || widths[i] > VirtualGameEngine.MAX_SPRITE_DIM
+                        || heights[i] <= 0 || heights[i] > VirtualGameEngine.MAX_SPRITE_DIM
+                        || decodedSizes[i] != HEADER_BYTES + (long) widths[i] * heights[i] * 4
+                        || durations[i] < 1 || durations[i] > 60_000 || entryFlags != 0) return null;
+                cursor += sizes[i]; decodedTotal += decodedSizes[i];
+            }
+            if (base + cursor != raw.length || decodedTotal != totalSize) return null;
+            List<Texture> frames = new ArrayList<>(count);
+            List<Integer> timing = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                byte[] pixels = ByteCompression.decompress(0,
+                        java.util.Arrays.copyOfRange(raw, base + offsets[i], base + offsets[i] + sizes[i]), decodedSizes[i]);
+                Texture texture = decodeTexture(pixels);
+                if (texture == null || texture.width() != widths[i] || texture.height() != heights[i]
+                        || texture.frameWidth() != widths[i] || texture.frameHeight() != heights[i]) return null;
+                frames.add(texture); timing.add(durations[i]);
+            }
+            return new Sheet(List.copyOf(frames), List.copyOf(timing));
+        } catch (IOException e) { return null; }
     }
 
     public static Mesh decodeMesh(byte[] raw) {

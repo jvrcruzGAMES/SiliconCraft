@@ -10,6 +10,8 @@ const HELP: &str = "SiliconCraft FormatMaster
 Usage:
   formatmaster convert INPUT... -o OUTPUT [--frame-size WxH] [--scale N] [--force]
   formatmaster inspect FILE
+  formatmaster sheet FRAME... -o OUTPUT.scsht [--duration MS] [--frame-size WxH] [--force]
+  formatmaster sheet --manifest SHEET.json -o OUTPUT.scsht [--force]
 
 INPUT can be an image/model file or a directory (recursive).
 A single file can target a .sctex/.scmesh file; batches target a directory.
@@ -98,6 +100,9 @@ fn run() -> Result<()> {
         println!("{} ({} bytes)", decode_native(&raw)?.summary(), raw.len());
         return Ok(());
     }
+    if command == "sheet" {
+        return sheet_command(args.collect());
+    }
     if command != "convert" {
         return Err(format!("unknown command: {command}\n{HELP}"));
     }
@@ -146,7 +151,7 @@ fn run() -> Result<()> {
         && !output.is_dir()
         && matches!(
             output.extension().and_then(|e| e.to_str()),
-            Some("sctex" | "scmesh")
+            Some("sctex" | "scmesh" | "scsht")
         );
     let mut files = Vec::new();
     for input in inputs {
@@ -201,6 +206,88 @@ fn run() -> Result<()> {
             raw.len()
         );
     }
+    Ok(())
+}
+
+fn sheet_command(arguments: Vec<String>) -> Result<()> {
+    use siliconcraft_formatmaster::{
+        sheet::{from_manifest, Sheet},
+        Asset,
+    };
+    let mut args = arguments.into_iter();
+    let mut inputs = Vec::new();
+    let mut output = None;
+    let mut manifest = None;
+    let mut duration = 100;
+    let mut frame_size = None;
+    let mut force = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(PathBuf::from(args.next().ok_or("missing output path")?))
+            }
+            "--manifest" => {
+                manifest = Some(PathBuf::from(args.next().ok_or("missing manifest path")?))
+            }
+            "--duration" => {
+                duration = args
+                    .next()
+                    .ok_or("missing duration")?
+                    .parse::<u32>()
+                    .map_err(|_| "invalid duration")?
+            }
+            "--frame-size" => {
+                let value = args.next().ok_or("missing frame size")?;
+                let (w, h) = value.split_once('x').ok_or("expected WIDTHxHEIGHT")?;
+                frame_size = Some((
+                    w.parse().map_err(|_| "invalid width")?,
+                    h.parse().map_err(|_| "invalid height")?,
+                ));
+            }
+            "--force" => force = true,
+            _ if arg.starts_with('-') => return Err(format!("unknown sheet option: {arg}")),
+            _ => inputs.push(PathBuf::from(arg)),
+        }
+    }
+    let output = output.ok_or("specify -o OUTPUT.scsht")?;
+    if output.extension().and_then(|e| e.to_str()) != Some("scsht") {
+        return Err("sheet output must end in .scsht".into());
+    }
+    let sheet = if let Some(path) = manifest {
+        if !inputs.is_empty() || frame_size.is_some() || duration != 100 {
+            return Err("a JSON manifest defines its own sources and timing".into());
+        }
+        from_manifest(&path)?
+    } else {
+        let mut sheet = Sheet {
+            frames: Vec::new(),
+            durations: Vec::new(),
+        };
+        let mut files = Vec::new();
+        for input in inputs {
+            if input.is_dir() {
+                collect(&input, &input, &mut files)?;
+            } else {
+                files.push((input, PathBuf::new()));
+            }
+        }
+        for (path, _) in files {
+            let Asset::Texture(texture) = convert(&path, frame_size, 1.0)? else {
+                return Err("sheet inputs must be images or SCTX textures".into());
+            };
+            sheet.append(texture, duration)?;
+        }
+        sheet.validate()?;
+        sheet
+    };
+    let raw = sheet.encode()?;
+    write_atomic(&output, &raw, force, 0)?;
+    println!(
+        "{}: {} independent SCTX frames, Zstandard ({} bytes)",
+        output.display(),
+        sheet.frames.len(),
+        raw.len()
+    );
     Ok(())
 }
 

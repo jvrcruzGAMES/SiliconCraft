@@ -1009,13 +1009,22 @@ public class N2CodeGenerator {
             errors.add("Line " + line + ":" + col + ": " + name + " expects " + symbol.arity() + " arguments");
             return;
         }
-        if (symbol.library().equals("Game") && args.size() != symbol.arity()) {
+        if ((symbol.library().equals("Game") || symbol.library().equals("Compress")) && args.size() != symbol.arity()) {
             errors.add("Line " + line + ":" + col + ": " + name + " expects " + symbol.arity() + " arguments");
             return;
         }
         var httpHelper = N2NetworkRuntime.APIS.get(name);
         if (httpHelper != null) {
             generateHttpHelper(name, httpHelper, args, line, col);
+            return;
+        }
+        if (symbol.library().equals("Compress")) {
+            for (var arg : args) { generateExpression(arg); emit("PUSH A", "PUSH"); }
+            emit("POP D", "POP"); emit("POP C", "POP"); emit("POP B", "POP"); emit("POP A", "POP");
+            String algorithm = name.substring(0, name.indexOf('_'));
+            int index = List.of("zstd", "lzma", "gzip", "zlib", "deflate").indexOf(algorithm);
+            int vector = 0x1000 + index * 2 + (name.endsWith("_decompress") ? 1 : 0);
+            emit("INT " + vector, "INT");
             return;
         }
         switch (name) {
@@ -1679,6 +1688,9 @@ public class N2CodeGenerator {
             case "sprite_width" -> emitGameQuery("GSPRITE", 4, 1, args);
             case "sprite_height" -> emitGameQuery("GSPRITE", 4, 2, args);
             case "sprite_frames" -> emitGameQuery("GSPRITE", 4, 3, args);
+            case "sprite_frame_width" -> emitGameOp("GSPRITE", 7, args);
+            case "sprite_frame_height" -> emitGameOp("GSPRITE", 8, args);
+            case "sprite_frame_duration" -> emitGameOp("GSPRITE", 9, args);
             case "sprite_free" -> emitGameOp("GSPRITE", 5, args);
             case "sprite_clear" -> emitGameOp("GSPRITE", 6, args);
             // <Game>: Kaboom.js 2D Entities, Physics & Camera

@@ -277,6 +277,7 @@ public class ComputerThreadManager {
                 break;
             }
         }
+        ByteCompression.shutdown();
     }
 
     public static int getActiveWorkerCount() {

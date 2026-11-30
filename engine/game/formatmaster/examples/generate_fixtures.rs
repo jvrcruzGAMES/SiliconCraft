@@ -29,4 +29,28 @@ fn main() {
             .unwrap(),
     )
     .unwrap();
+    use siliconcraft_formatmaster::{sheet::Sheet, Asset, Texture};
+    let Asset::Texture(texture) = convert(&root.join("hero.sctex"), None, 1.0).unwrap() else {
+        panic!();
+    };
+    let mut sheet = Sheet {
+        frames: Vec::new(),
+        durations: Vec::new(),
+    };
+    sheet.append(texture, 80).unwrap();
+    sheet
+        .append(
+            Texture {
+                width: 3,
+                height: 2,
+                frame_width: 3,
+                frame_height: 2,
+                pixels: vec![
+                    0x80ff0000, 0, 0xff00ff00, 0xff0000ff, 0xffffffff, 0xff112233,
+                ],
+            },
+            160,
+        )
+        .unwrap();
+    std::fs::write(root.join("hero.scsht"), sheet.encode().unwrap()).unwrap();
 }

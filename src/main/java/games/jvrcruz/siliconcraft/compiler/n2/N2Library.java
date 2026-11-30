@@ -48,6 +48,21 @@ public class N2Library {
         registerLib("lib/time", std);
         registerLib("lib/all", std);
 
+        Map<String, SymbolInfo> compress = new LinkedHashMap<>();
+        for (String algorithm : List.of("zstd", "lzma", "gzip", "zlib", "deflate")) {
+            addFunc(compress, algorithm + "_compress", 4, "Compress");
+            addFunc(compress, algorithm + "_decompress", 4, "Compress");
+        }
+        addConst(compress, "COMPRESS_INVALID_ARGUMENT", -1, "Compress");
+        addConst(compress, "COMPRESS_OUTPUT_TOO_SMALL", -2, "Compress");
+        addConst(compress, "COMPRESS_INVALID_DATA", -3, "Compress");
+        addConst(compress, "COMPRESS_CANCELLED", -4, "Compress");
+        addConst(compress, "COMPRESS_BUSY", -5, "Compress");
+        addConst(compress, "COMPRESS_MAX_BYTES", 16 * 1024 * 1024, "Compress");
+        registerLib("Compress", compress);
+        registerLib("compress", compress);
+        registerLib("lib/compress", compress);
+
         // --- 2. <math> (Mathematical functions & Constants) ---
         Map<String, SymbolInfo> math = new LinkedHashMap<>();
         addFunc(math, "abs", 1, "math");
@@ -497,6 +512,9 @@ public class N2Library {
         addFunc(game, "sprite_width", 1, "Game");
         addFunc(game, "sprite_height", 1, "Game");
         addFunc(game, "sprite_frames", 1, "Game");
+        addFunc(game, "sprite_frame_width", 2, "Game");
+        addFunc(game, "sprite_frame_height", 2, "Game");
+        addFunc(game, "sprite_frame_duration", 2, "Game");
         addFunc(game, "sprite_free", 1, "Game");
         addFunc(game, "sprite_clear", 0, "Game");
 

@@ -78,14 +78,18 @@ The `romfs` filesystem stores arbitrary bytes, but Game now loads only native as
 
 | Asset | Loader | Runtime format |
 | --- | --- | --- |
-| Sprites/textures | `sprite_load(path)` / `sprite_load_handle(handle)` | SCTX v1 (`.sctex`): uncompressed ARGB32 pixels and an embedded sprite-sheet grid. |
+| Sprites/textures | `sprite_load(path)` / `sprite_load_handle(handle)` | SCTX v1 (`.sctex`): ARGB32 images/grids, or SCSHT v1 (`.scsht`): a manifest plus separate Zstd-compressed SCTX frames. Indexed frame queries expose width, height and duration. |
 | 3D models | `g3d_load_model(path, scale, color)` | SCM3 v1 (`.scmesh`): float32 positions and indexed triangles in the engine's array layout. |
 | Text/custom data | `romfs_read_text()` / `romfs_read_bytes()` | UTF-8 text or arbitrary bytes interpreted by the guest. |
 | Audio | AudioKit sample APIs | Raw 8000 Hz mono unsigned 8-bit PCM. Game has no audio/video-container decoder. |
 
 Use the [Rust FormatMaster converter](../engine/game/formatmaster/README.md) to convert PNG/JPEG/BMP/GIF/TIFF/TGA/WebP/PNM/QOI images, legacy SCSP, and OBJ/STL/ASCII PLY models before packaging. The converter handles decoding and triangulation on the host. Game no longer decodes external image files, OBJ text, or legacy SCSP; merely renaming those files is insufficient. `g3d_load_obj()` remains a source alias for archived programs and accepts native SCM3 only. Both N2 compilers export `g3d_load_model()`.
 
-Sprites remain limited to 2048 × 2048 with 256 loaded at once; models to 65,536 vertices/triangles each and 256 loaded objects. The complete `ROMF` image, including its directory and paths, must fit in 16 MiB. See the [format specification and migration guide](../engine/game/formatmaster/README.md#game-api-and-migration) and [native asset example](../engine/game/examples/native-assets/README.md). Preserved release manuals remain descriptions of their original runtimes.
+Sprites remain limited to 2048 × 2048 with 256 loaded at once; models to 65,536 vertices/triangles each and 256 loaded objects. The [`<Compress>` library](../engine/compress/README.md) provides Zstd/LZMA/gzip/zlib/raw-DEFLATE byte-buffer functions via existing `INT` calls in both compilers; it does not access filesystems.
+
+The complete `ROMF` image, including its directory and paths, must fit in 16 MiB. See the [format specification and migration guide](../engine/game/formatmaster/README.md#game-api-and-migration) and [native asset example](../engine/game/examples/native-assets/README.md). Preserved release manuals remain descriptions of their original runtimes.
+
+See [`<Compress>` byte-buffer APIs](../engine/compress/README.md) for Zstd, LZMA, gzip, zlib and raw DEFLATE without new CPU opcodes or filesystem coupling.
 
 ## Building with Make
 

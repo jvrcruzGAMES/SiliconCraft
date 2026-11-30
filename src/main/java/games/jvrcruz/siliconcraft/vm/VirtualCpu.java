@@ -91,6 +91,8 @@ public class VirtualCpu {
     private volatile int jitCompileCount = 0;
     public boolean jitSliceYielded = false;
     private long pendingGpuFence = -1L;
+    private ByteCompression.Task pendingCompression;
+    private int pendingCompressionResumePc;
 
     public static final int MAX_DRIVES = 4;
     private final DriveStorage[] storageDrives = new DriveStorage[MAX_DRIVES];
@@ -364,6 +366,7 @@ public class VirtualCpu {
 
     public void reset() {
         synchronized (executionLock) {
+            cancelCompression();
             networkPort.reset();
             peripheralBus.reset();
             this.pc = 0;
@@ -480,6 +483,7 @@ public class VirtualCpu {
 
     public void powerOff() {
         synchronized (executionLock) {
+            cancelCompression();
             flushLineBuffer();
             this.state = State.OFF;
             this.pendingGpuFence = -1L;
@@ -532,7 +536,7 @@ public class VirtualCpu {
             if (state != State.RUNNING && state != State.PAUSED) {
                 return;
             }
-            if (!pollGpuFence() || !pollGameFrame()) return;
+            if (!pollCompression() || !pollGpuFence() || !pollGameFrame()) return;
             jitSliceYielded = false;
             executeNextInstruction();
             if (pendingGpuFence < 0L && gpu.isInstalled() && !gpu.hasActiveWorker()) {
@@ -560,7 +564,7 @@ public class VirtualCpu {
             }
             this.activeSliceBudgetNanos = maxWallNanos > 0 ? maxWallNanos : 10_000_000L;
             this.jitSliceYielded = false;
-            if (!pollGpuFence() || !pollGameFrame()) return;
+            if (!pollCompression() || !pollGpuFence() || !pollGameFrame()) return;
             if (pendingAssemblyError != null) {
                 jitHandlePendingAssemblyError();
                 return;
@@ -1231,6 +1235,10 @@ public class VirtualCpu {
                 RomFs.Entry entry = activeRomfs.getByHandle(readOperand(word, 2));
                 yield entry == null ? -1 : gameEngine.loadSpriteFromBytes(entry.data());
             }
+            case 7, 8, 9 -> {
+                requireOperands(word, 4, "GSPRITE frame query requires dest, subop, id, frame");
+                yield gameEngine.querySpriteFrame(readOperand(word, 2), readOperand(word, 3), subOp - 7);
+            }
             case 1 -> {
                 requireOperands(word, 5, "GSPRITE LOAD_RAM requires dest, 1, ptr, w, h");
                 yield gameEngine.loadSpriteFromRam(ram, readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
@@ -1826,9 +1834,41 @@ public class VirtualCpu {
             inInterruptHandler = true;
             regA = vec;
             pc = ivt.get(vec);
+        } else if (ByteCompression.isService(vec)) {
+            pendingCompression = ByteCompression.submit(vec, ram, regA, regB, regC, regD);
+            pendingCompressionResumePc = pc;
+            // A world snapshot can safely replay this pure byte operation after reload:
+            // input registers/RAM remain intact until completion is committed under executionLock.
+            pc = currentPc;
+            if (!pollCompression()) jitSliceYielded = true;
         } else {
             triggerException(vec, "Software interrupt " + vec, currentPc, BinaryBytecode.formatInstructionSummary(word));
         }
+    }
+
+    private boolean pollCompression() {
+        if (pendingCompression == null) return true;
+        ByteCompression.Outcome result = pendingCompression.poll();
+        if (result == null) return false;
+        if (result.error() != 0) {
+            regA = result.error();
+        } else {
+            byte[] bytes = result.bytes();
+            int destination = pendingCompression.destination();
+            for (int i = 0; i < bytes.length; i++) ram[destination + i] = Byte.toUnsignedInt(bytes[i]);
+            regA = bytes.length;
+        }
+        pendingCompression = null;
+        pc = pendingCompressionResumePc;
+        pendingCompressionResumePc = 0;
+        updateFlags(regA);
+        return true;
+    }
+
+    private void cancelCompression() {
+        if (pendingCompression != null) pendingCompression.cancel();
+        pendingCompression = null;
+        pendingCompressionResumePc = 0;
     }
 
     public void triggerException(int vector, String description, int lineNum, String lineCode) {
