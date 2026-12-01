@@ -233,8 +233,13 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
 test {
     useJUnitPlatform()
+    systemProperty 'file.encoding', 'UTF-8'
     inputs.files(fileTree('docs/versions') {
         include '*/docs/**/*.asm', '*/docs/**/*.s', '*/docs/**/*.n', '*/docs/**/*.n2'
     })
