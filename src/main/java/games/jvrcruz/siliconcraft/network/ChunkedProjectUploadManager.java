@@ -86,12 +86,8 @@ public final class ChunkedProjectUploadManager {
         ProgramSavedData savedData = ProgramSavedData.get(player.serverLevel());
         savedData.addProgram(entry);
         ModMessages.syncProgramsToAll(savedData.getPrograms());
-        String romfsNote = entry.hasRomfs()
-                ? ", " + entry.getRomfsEntryCount() + " romfs files (" + entry.romfs().length + " bytes)"
-                : "";
         player.displayClientMessage(
-                Component.literal("Added .sc project: " + entry.name() + " (" + entry.getInstructionCount()
-                        + " instructions, " + entry.bytecode().length + " bytes" + romfsNote + ")")
+                Component.literal("Added .sc project: " + entry.name() + " (" + entry.getInstructionCount() + " instructions, " + entry.bytecode().length + " bytes)")
                         .withStyle(ChatFormatting.GREEN),
                 false
         );

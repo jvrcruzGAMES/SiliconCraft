@@ -3,16 +3,12 @@ package games.jvrcruz.siliconcraft.vm;
 import games.jvrcruz.siliconcraft.vm.network.NetworkPort;
 import games.jvrcruz.siliconcraft.compiler.Assembler;
 import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
-import games.jvrcruz.siliconcraft.data.GpuData;
-import games.jvrcruz.siliconcraft.data.RomFs;
 import games.jvrcruz.siliconcraft.data.ScProjectFile;
 
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
@@ -21,9 +17,7 @@ import java.nio.charset.CharsetDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 import java.util.zip.Deflater;
@@ -47,6 +41,7 @@ public class VirtualCpu {
     int regD = 0;
     boolean flagZ = false;
     boolean flagS = false;
+    private int cycles = 0;
     private String errorMessage = "";
 
     private final Object executionLock = new Object();
@@ -60,11 +55,6 @@ public class VirtualCpu {
     private List<BinaryBytecode.DataSegment> staticDataSegments = List.of();
     String pendingAssemblyError = null;
     private final Map<Integer, byte[]> driveBinaries = new HashMap<>();
-    private final Map<Integer, byte[]> driveRomfs = new HashMap<>();
-    private byte[] biosRomfs = new byte[0];
-    private byte[] activeRomfsBytes = new byte[0];
-    private RomFs activeRomfs = RomFs.EMPTY;
-    private final VirtualGameEngine gameEngine = new VirtualGameEngine();
     private final List<String> terminalOutput = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final StringBuilder lineBuffer = new StringBuilder();
     private final ByteArrayOutputStream utf8ByteBuf = new ByteArrayOutputStream();
@@ -80,7 +70,6 @@ public class VirtualCpu {
     private boolean sleepDeadlineActive = false;
     private long nextSleepTickNanos = 0L;
     private volatile LongSupplier timeSupplier = System::currentTimeMillis;
-    private LongSupplier frameTimeSupplier = System::nanoTime;
     private final Random random = new Random();
     int[] ram = new int[256];
     private boolean hasNvme = false;
@@ -90,9 +79,6 @@ public class VirtualCpu {
     private volatile boolean jitEnabled = true;
     private volatile int jitCompileCount = 0;
     public boolean jitSliceYielded = false;
-    private long pendingGpuFence = -1L;
-    private ByteCompression.Task pendingCompression;
-    private int pendingCompressionResumePc;
 
     public static final int MAX_DRIVES = 4;
     private final DriveStorage[] storageDrives = new DriveStorage[MAX_DRIVES];
@@ -101,12 +87,6 @@ public class VirtualCpu {
     private int selectedDrive = 0;
     private BiConsumer<Integer, byte[]> driveWriteListener;
 
-    public enum GraphicsHandler {
-        AUTO,
-        CPU,
-        GPU
-    }
-
     public static final int FB_WIDTH = 960;
     public static final int FB_HEIGHT = 540;
     private volatile int displayMode = 0; // 0 = text mode, 1 = framebuffer mode
@@ -114,10 +94,6 @@ public class VirtualCpu {
     private final Object fbLock = new Object();
     private volatile boolean fbDirty = false;
     private volatile long activeSliceBudgetNanos = 10_000_000L;
-    private final VirtualGpu gpu = new VirtualGpu();
-    private volatile GraphicsHandler graphicsHandler = GraphicsHandler.AUTO;
-    private volatile Thread syncWorkerThread = null;
-    private final AtomicLong terminalVersion = new AtomicLong(1L);
 
     private static final int MAX_STACK_DEPTH = 65_536;
     private static final int MAX_INTERRUPT_STACK_DEPTH = 1024;
@@ -256,7 +232,6 @@ public class VirtualCpu {
         this.ram = new int[effectiveRam];
         this.ivt.clear();
         applyBinaryImage(bytecode);
-        setActiveRomfs(this.biosRomfs);
         reset();
     }
 
@@ -347,13 +322,6 @@ public class VirtualCpu {
         this.timeSupplier = supplier != null ? supplier : System::currentTimeMillis;
     }
 
-    /** Monotonic clock for Game frame pacing; also allows deterministic headless simulation. */
-    public void setFrameTimeSupplier(LongSupplier supplier) {
-        synchronized (executionLock) {
-            this.frameTimeSupplier = supplier != null ? supplier : System::nanoTime;
-        }
-    }
-
     public int getSleepTicksRemaining() {
         return sleepTicksRemaining;
     }
@@ -366,7 +334,6 @@ public class VirtualCpu {
 
     public void reset() {
         synchronized (executionLock) {
-            cancelCompression();
             networkPort.reset();
             peripheralBus.reset();
             this.pc = 0;
@@ -382,7 +349,6 @@ public class VirtualCpu {
             this.dataStack.clear();
             this.dataSp = 0;
             this.sleepTicksRemaining = 0;
-            this.pendingGpuFence = -1L;
             this.jitSliceYielded = false;
             this.sleepDeadlineActive = false;
             this.nextSleepTickNanos = 0L;
@@ -392,16 +358,13 @@ public class VirtualCpu {
             loadStaticData();
             this.displayMode = 0;
             Arrays.fill(this.framebuffer, 0xFF051009);
-            this.gpu.reset();
-            this.gameEngine.reset();
             clearAudioQueue();
             this.terminalOutput.clear();
             synchronized (this.lineBuffer) {
                 this.lineBuffer.setLength(0);
                 this.utf8ByteBuf.reset();
             }
-            markFbDirty();
-            markTerminalDirty();
+            this.fbDirty = true;
             this.selectedDrive = 0;
             for (int i = 0; i < MAX_DRIVES; i++) {
                 if (getDriveCapacity(i) > 0) {
@@ -418,9 +381,6 @@ public class VirtualCpu {
             this.inInterruptHandler = false;
             if (state != State.OFF) {
                 this.state = State.RUNNING;
-                if (this.gpu.isInstalled()) {
-                    this.gpu.powerOn();
-                }
             }
             queueResetInterrupt();
         }
@@ -430,71 +390,30 @@ public class VirtualCpu {
         return executionLock;
     }
 
-    public void attachSyncWorker(Thread worker) {
-        this.syncWorkerThread = worker;
-        this.gpu.attachSyncWorker(worker);
-    }
-
-    public void detachSyncWorker(Thread worker) {
-        if (this.syncWorkerThread == worker) {
-            this.syncWorkerThread = null;
-        }
-        this.gpu.detachSyncWorker(worker);
-    }
-
-    public void wakeSyncWorker() {
-        Thread worker = this.syncWorkerThread;
-        if (worker != null) {
-            LockSupport.unpark(worker);
-        }
-    }
-
-    public long getTerminalVersion() {
-        return terminalVersion.get();
-    }
-
     public boolean hasPendingAudio() {
         return audioTriggered || audioCount >= 512;
     }
 
     private void markFbDirty() {
-        boolean wasDirty = this.fbDirty;
         this.fbDirty = true;
-        if (!wasDirty) {
-            wakeSyncWorker();
-        }
-    }
-
-    private void markTerminalDirty() {
-        this.terminalVersion.incrementAndGet();
-        wakeSyncWorker();
     }
 
     public void powerOn() {
         synchronized (executionLock) {
             reset();
             this.state = State.RUNNING;
-            if (this.gpu.isInstalled()) {
-                this.gpu.powerOn();
-            }
         }
-        wakeSyncWorker();
     }
 
     public void powerOff() {
         synchronized (executionLock) {
-            cancelCompression();
             flushLineBuffer();
             this.state = State.OFF;
-            this.pendingGpuFence = -1L;
-            this.gpu.powerOff();
-            this.gameEngine.reset();
             clearPadStates();
             networkPort.reset();
             peripheralBus.reset();
             this.terminalOutput.add("[POWER OFF]");
             clearAudioQueue();
-            markTerminalDirty();
         }
     }
 
@@ -536,12 +455,8 @@ public class VirtualCpu {
             if (state != State.RUNNING && state != State.PAUSED) {
                 return;
             }
-            if (!pollCompression() || !pollGpuFence() || !pollGameFrame()) return;
             jitSliceYielded = false;
             executeNextInstruction();
-            if (pendingGpuFence < 0L && gpu.isInstalled() && !gpu.hasActiveWorker()) {
-                gpu.tryTick(gpu.getBatchBudget());
-            }
         }
     }
 
@@ -564,7 +479,6 @@ public class VirtualCpu {
             }
             this.activeSliceBudgetNanos = maxWallNanos > 0 ? maxWallNanos : 10_000_000L;
             this.jitSliceYielded = false;
-            if (!pollCompression() || !pollGpuFence() || !pollGameFrame()) return;
             if (pendingAssemblyError != null) {
                 jitHandlePendingAssemblyError();
                 return;
@@ -595,18 +509,12 @@ public class VirtualCpu {
                             }
                         }
                         if (sleepTicksRemaining > 0) {
-                            if (gpu.isInstalled() && !gpu.hasActiveWorker()) {
-                                gpu.tryTick(gpu.getBatchBudget());
-                            }
                             return;
                         }
                     } else {
                         sleepTicksRemaining--;
                         sleepDeadlineActive = false;
                         nextSleepTickNanos = 0L;
-                        if (gpu.isInstalled() && !gpu.hasActiveWorker()) {
-                            gpu.tryTick(gpu.getBatchBudget());
-                        }
                         return;
                     }
                 }
@@ -634,6 +542,7 @@ public class VirtualCpu {
                         this.jitCompileCount++;
                     }
                     int executed = prog.execute(this, remaining, startNanos);
+                    cycles += executed;
                     remaining -= executed;
                     if (executed == 0 && this.jitProgram == prog) {
                         break;
@@ -662,9 +571,6 @@ public class VirtualCpu {
             if (wallClockSleep && sleepTicksRemaining > 0 && !sleepDeadlineActive) {
                 nextSleepTickNanos = System.nanoTime() + NANOS_PER_SLEEP_TICK;
                 sleepDeadlineActive = true;
-            }
-            if (pendingGpuFence < 0L && gpu.isInstalled() && !gpu.hasActiveWorker()) {
-                gpu.tryTick(gpu.getBatchBudget());
             }
         }
     }
@@ -798,12 +704,12 @@ public class VirtualCpu {
             state = State.HALTED;
             flushLineBuffer();
             terminalOutput.add("[PROGRAM TERMINATED: END OF FILE]");
-            markTerminalDirty();
             return;
         }
 
         int currentPc = pc;
         long word = binaryCode[pc++];
+        cycles++;
 
         int opcodeId = BinaryBytecode.extractOpcode(word);
         if (opcodeId == BinaryBytecode.OP_NOP) {
@@ -970,17 +876,6 @@ public class VirtualCpu {
                     requireOperands(word, 1, "FBHEIGHT requires dest");
                     writeOperand(word, 0, FB_HEIGHT);
                 }
-                case BinaryBytecode.OP_GFXSEL -> execGfxSel(word);
-                case BinaryBytecode.OP_GFXSTAT -> execGfxStat(word);
-                case BinaryBytecode.OP_GPUCLR -> execGpuClr(word);
-                case BinaryBytecode.OP_GPURECT -> execGpuRect(word);
-                case BinaryBytecode.OP_GPULINE -> execGpuLine(word);
-                case BinaryBytecode.OP_GPUCIRC -> execGpuCirc(word);
-                case BinaryBytecode.OP_GPUTRI -> execGpuTri(word);
-                case BinaryBytecode.OP_GPUVRAM -> execGpuVram(word);
-                case BinaryBytecode.OP_GPUBLIT -> execGpuBlit(word);
-                case BinaryBytecode.OP_GPUSWAP -> execGpuSwap();
-                case BinaryBytecode.OP_GPUSYNC -> execGpuSync();
                 case BinaryBytecode.OP_APUSH -> execAPush(word);
                 case BinaryBytecode.OP_ABUFW -> execABufw(word);
                 case BinaryBytecode.OP_ACLR -> execAClr();
@@ -989,15 +884,11 @@ public class VirtualCpu {
                     writeOperand(word, 0, audioCount);
                 }
                 case BinaryBytecode.OP_ATONE -> execATone(word);
-                case BinaryBytecode.OP_APLAY -> {
-                    audioTriggered = true;
-                    wakeSyncWorker();
-                }
+                case BinaryBytecode.OP_APLAY -> audioTriggered = true;
                 case BinaryBytecode.OP_HLT -> {
                     state = State.HALTED;
                     flushLineBuffer();
                     terminalOutput.add("[EXECUTION HALTED]");
-                    markTerminalDirty();
                 }
                 default -> execTier3(opcodeId, word, currentPc);
             }
@@ -1097,531 +988,11 @@ public class VirtualCpu {
                     haltWithException(e.getMessage(), currentPc, BinaryBytecode.formatInstructionSummary(word));
                 }
             }
-            case BinaryBytecode.OP_RFSCOUNT -> execRfsCount(word);
-            case BinaryBytecode.OP_RFSOPEN -> execRfsOpen(word);
-            case BinaryBytecode.OP_RFSSIZE -> execRfsSize(word);
-            case BinaryBytecode.OP_RFSNAME -> execRfsName(word);
-            case BinaryBytecode.OP_RFSREAD -> execRfsRead(word);
-            case BinaryBytecode.OP_GSPRITE -> execGSprite(word);
-            case BinaryBytecode.OP_G2D -> execG2D(word);
-            case BinaryBytecode.OP_G3D -> execG3D(word);
-            case BinaryBytecode.OP_GMATH -> execGMath(word);
-            case BinaryBytecode.OP_GFRAME -> execGFrame(word, currentPc);
             default -> {
                 String summary = BinaryBytecode.formatInstructionSummary(word);
                 triggerException(VEC_ILLEGAL_OPCODE, "Unknown opcode: " + summary, currentPc, summary);
             }
         }
-    }
-
-    // --- RomFS Instructions (113..117) ---
-
-    private void execRfsCount(long word) {
-        requireOperands(word, 1, "RFSCOUNT requires dest");
-        int count = activeRomfs.count();
-        writeOperand(word, 0, count);
-        flagZ = (count == 0);
-        flagS = false;
-    }
-
-    private void execRfsOpen(long word) {
-        requireOperands(word, 2, "RFSOPEN requires dest, path_ptr");
-        String path = readGuestString(readOperand(word, 1), 1024);
-        int handle = activeRomfs.open(path);
-        writeOperand(word, 0, handle);
-        flagZ = (handle < 0);
-        flagS = (handle < 0);
-    }
-
-    private void execRfsSize(long word) {
-        requireOperands(word, 2, "RFSSIZE requires dest, handle");
-        int sz = activeRomfs.size(readOperand(word, 1));
-        writeOperand(word, 0, sz);
-        flagZ = (sz <= 0);
-        flagS = (sz < 0);
-    }
-
-    private void execRfsName(long word) {
-        requireOperands(word, 4, "RFSNAME requires dest, dst_ptr, index, capacity");
-        int dstPtr = readOperand(word, 1);
-        int index = readOperand(word, 2);
-        int capacity = readOperand(word, 3);
-        String name = activeRomfs.name(index);
-        if (name == null) {
-            if (capacity > 0) {
-                verifyRamBuffer(dstPtr, capacity);
-                ram[dstPtr] = 0;
-            }
-            writeOperand(word, 0, -1);
-            flagZ = true;
-            flagS = true;
-            return;
-        }
-        if (capacity == 0) {
-            writeOperand(word, 0, name.length());
-            flagZ = name.isEmpty();
-            flagS = false;
-            return;
-        }
-        verifyRamBuffer(dstPtr, capacity);
-        int count = Math.min(name.length(), capacity - 1);
-        for (int i = 0; i < count; i++) {
-            ram[dstPtr + i] = name.charAt(i);
-        }
-        ram[dstPtr + count] = 0;
-        writeOperand(word, 0, count);
-        flagZ = (count == 0);
-        flagS = false;
-    }
-
-    private void execRfsRead(long word) {
-        int argc = opCount(word);
-        if (argc < 5 || argc > 6) {
-            throw new IllegalArgumentException("RFSREAD requires dest, dst_ptr, handle, offset, max_len [, packed]");
-        }
-        int dstPtr = readOperand(word, 1);
-        int handle = readOperand(word, 2);
-        int offset = readOperand(word, 3);
-        int maxLen = readOperand(word, 4);
-        int packed = argc == 6 ? readOperand(word, 5) : 0;
-
-        RomFs.Entry entry = activeRomfs.getByHandle(handle);
-        if (entry == null || offset < 0 || maxLen < 0) {
-            writeOperand(word, 0, -1);
-            flagZ = true;
-            flagS = true;
-            return;
-        }
-        byte[] data = entry.data();
-        if (offset >= data.length || maxLen == 0) {
-            writeOperand(word, 0, 0);
-            flagZ = true;
-            flagS = false;
-            return;
-        }
-        int count = Math.min(maxLen, data.length - offset);
-        if (packed == 0) {
-            verifyRamBuffer(dstPtr, count);
-            for (int i = 0; i < count; i++) {
-                ram[dstPtr + i] = Byte.toUnsignedInt(data[offset + i]);
-            }
-        } else {
-            int words = (count + 3) / 4;
-            verifyRamBuffer(dstPtr, words);
-            for (int w = 0; w < words; w++) {
-                int base = offset + w * 4;
-                int b0 = Byte.toUnsignedInt(data[base]);
-                int b1 = base + 1 < offset + count ? Byte.toUnsignedInt(data[base + 1]) : 0;
-                int b2 = base + 2 < offset + count ? Byte.toUnsignedInt(data[base + 2]) : 0;
-                int b3 = base + 3 < offset + count ? Byte.toUnsignedInt(data[base + 3]) : 0;
-                ram[dstPtr + w] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-            }
-        }
-        writeOperand(word, 0, count);
-        flagZ = (count == 0);
-        flagS = false;
-    }
-
-    // --- Game Engine Instructions (118..122) ---
-
-    private void execGSprite(long word) {
-        if (opCount(word) < 2) {
-            throw new IllegalArgumentException("GSPRITE requires dest, subop [, args...]");
-        }
-        int subOp = readOperand(word, 1);
-        int res = switch (subOp) {
-            case 0 -> {
-                requireOperands(word, 3, "GSPRITE LOAD_ROMFS requires dest, 0, handle");
-                RomFs.Entry entry = activeRomfs.getByHandle(readOperand(word, 2));
-                yield entry == null ? -1 : gameEngine.loadSpriteFromBytes(entry.data());
-            }
-            case 7, 8, 9 -> {
-                requireOperands(word, 4, "GSPRITE frame query requires dest, subop, id, frame");
-                yield gameEngine.querySpriteFrame(readOperand(word, 2), readOperand(word, 3), subOp - 7);
-            }
-            case 1 -> {
-                requireOperands(word, 5, "GSPRITE LOAD_RAM requires dest, 1, ptr, w, h");
-                yield gameEngine.loadSpriteFromRam(ram, readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-            }
-            case 2 -> {
-                requireOperands(word, 5, "GSPRITE SLICE requires dest, 2, id, fw, fh");
-                yield gameEngine.sliceSprite(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-            }
-            case 3 -> {
-                requireOperands(word, 11, "GSPRITE DRAW requires dest, 3, id, x, y, frame, sxM, syM, rotDeg, tint, flags");
-                yield gameEngine.drawSprite(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6),
-                        readOperand(word, 7),
-                        readOperand(word, 8),
-                        readOperand(word, 9),
-                        readOperand(word, 10)
-                );
-            }
-            case 4 -> {
-                requireOperands(word, 4, "GSPRITE QUERY requires dest, 4, id, prop");
-                yield gameEngine.querySprite(readOperand(word, 2), readOperand(word, 3));
-            }
-            case 5 -> {
-                requireOperands(word, 3, "GSPRITE FREE requires dest, 5, id");
-                yield gameEngine.freeSprite(readOperand(word, 2));
-            }
-            case 6 -> {
-                requireOperands(word, 2, "GSPRITE CLEAR requires dest, 6");
-                yield gameEngine.clearSprites();
-            }
-            default -> -1;
-        };
-        writeOperand(word, 0, res);
-        updateFlags(res);
-    }
-
-    private void execG2D(long word) {
-        if (opCount(word) < 2) {
-            throw new IllegalArgumentException("G2D requires dest, subop [, args...]");
-        }
-        int subOp = readOperand(word, 1);
-        int res = switch (subOp) {
-            case 0 -> {
-                requireOperands(word, 8, "G2D SPAWN_RECT requires dest, 0, x, y, w, h, color, tag_ptr");
-                int tagPtr = readOperand(word, 7);
-                String tag = tagPtr == 0 ? "" : readGuestString(tagPtr, 256);
-                yield gameEngine.spawn2DRect(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6),
-                        tag
-                );
-            }
-            case 1 -> {
-                requireOperands(word, 8, "G2D SPAWN_SPRITE requires dest, 1, x, y, sprite_id, w, h, tag_ptr");
-                int tagPtr = readOperand(word, 7);
-                String tag = tagPtr == 0 ? "" : readGuestString(tagPtr, 256);
-                yield gameEngine.spawn2DSprite(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6),
-                        tag
-                );
-            }
-            case 2 -> {
-                requireOperands(word, 3, "G2D DESTROY requires dest, 2, id");
-                yield gameEngine.destroy2D(readOperand(word, 2));
-            }
-            case 3 -> {
-                requireOperands(word, 5, "G2D SET_POS requires dest, 3, id, x, y");
-                yield gameEngine.set2DPos(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-            }
-            case 4 -> {
-                requireOperands(word, 5, "G2D SET_VEL requires dest, 4, id, vx, vy");
-                yield gameEngine.set2DVel(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-            }
-            case 5 -> {
-                requireOperands(word, 7, "G2D SET_BODY requires dest, 5, id, solid, grav_milli, bounce_milli, drag_milli");
-                yield gameEngine.set2DBody(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6)
-                );
-            }
-            case 6 -> {
-                requireOperands(word, 8, "G2D SET_VISUAL requires dest, 6, id, sprite_id, frame, color, flags, layer");
-                yield gameEngine.set2DVisual(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6),
-                        readOperand(word, 7)
-                );
-            }
-            case 7 -> {
-                requireOperands(word, 4, "G2D SET_TAG requires dest, 7, id, tag_ptr");
-                int tagPtr = readOperand(word, 3);
-                String tag = tagPtr == 0 ? "" : readGuestString(tagPtr, 256);
-                yield gameEngine.set2DTag(readOperand(word, 2), tag);
-            }
-            case 8 -> {
-                requireOperands(word, 4, "G2D GET requires dest, 8, id, prop");
-                yield gameEngine.get2DProp(readOperand(word, 2), readOperand(word, 3));
-            }
-            case 9 -> {
-                requireOperands(word, 3, "G2D SET_GRAVITY requires dest, 9, gravity");
-                gameEngine.set2DGravity(readOperand(word, 2));
-                yield 1;
-            }
-            case 10 -> {
-                requireOperands(word, 3, "G2D STEP requires dest, 10, dt_ms");
-                yield gameEngine.step2D(readOperand(word, 2));
-            }
-            case 11 -> {
-                requireOperands(word, 4, "G2D COLLIDES requires dest, 11, id_a, id_b");
-                yield gameEngine.collides2D(readOperand(word, 2), readOperand(word, 3));
-            }
-            case 12 -> {
-                requireOperands(word, 4, "G2D COLLIDES_TAG requires dest, 12, id, tag_ptr");
-                int tagPtr = readOperand(word, 3);
-                String tag = tagPtr == 0 ? "" : readGuestString(tagPtr, 256);
-                yield gameEngine.collidesTag2D(readOperand(word, 2), tag);
-            }
-            case 13 -> {
-                requireOperands(word, 6, "G2D CAM requires dest, 13, cam_op, a0, a1, a2");
-                gameEngine.set2DCam(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4), readOperand(word, 5));
-                yield 1;
-            }
-            case 14 -> {
-                requireOperands(word, 3, "G2D DRAW requires dest, 14, bg_color");
-                yield gameEngine.draw2D(readOperand(word, 2));
-            }
-            case 15 -> {
-                requireOperands(word, 2, "G2D CLEAR requires dest, 15");
-                gameEngine.reset2D();
-                yield 1;
-            }
-            case 16 -> {
-                requireOperands(word, 4, "G2D FIND_TAG requires dest, 16, tag_ptr, nth");
-                int tagPtr = readOperand(word, 2);
-                String tag = tagPtr == 0 ? "" : readGuestString(tagPtr, 256);
-                yield gameEngine.findTag2D(tag, readOperand(word, 3));
-            }
-            default -> -1;
-        };
-        writeOperand(word, 0, res);
-        updateFlags(res);
-    }
-
-    private void execG3D(long word) {
-        if (opCount(word) < 2) {
-            throw new IllegalArgumentException("G3D requires dest, subop [, args...]");
-        }
-        int subOp = readOperand(word, 1);
-        int res = switch (subOp) {
-            case 0 -> {
-                requireOperands(word, 7, "G3D ADD_MESH requires dest, 0, type, a0, a1, a2, color");
-                yield gameEngine.add3DMesh(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6)
-                );
-            }
-            case 1 -> {
-                requireOperands(word, 5, "G3D LOAD_MODEL requires dest, 1, romfs_handle, scale_milli, color");
-                RomFs.Entry entry = activeRomfs.getByHandle(readOperand(word, 2));
-                yield entry == null ? -1 : gameEngine.loadNativeMesh(entry.data(), readOperand(word, 3), readOperand(word, 4));
-            }
-            case 2 -> {
-                requireOperands(word, 6, "G3D SET_POS requires dest, 2, id, x_milli, y_milli, z_milli");
-                yield gameEngine.set3DPos(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4), readOperand(word, 5));
-            }
-            case 3 -> {
-                requireOperands(word, 6, "G3D SET_ROT requires dest, 3, id, rx_deg, ry_deg, rz_deg");
-                yield gameEngine.set3DRot(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4), readOperand(word, 5));
-            }
-            case 4 -> {
-                requireOperands(word, 6, "G3D SET_SCALE requires dest, 4, id, sx_milli, sy_milli, sz_milli");
-                yield gameEngine.set3DScale(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4), readOperand(word, 5));
-            }
-            case 5 -> {
-                requireOperands(word, 5, "G3D SET_MAT requires dest, 5, id, color, flags");
-                yield gameEngine.set3DMaterial(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-            }
-            case 6 -> {
-                requireOperands(word, 3, "G3D REMOVE requires dest, 6, id");
-                yield gameEngine.remove3D(readOperand(word, 2));
-            }
-            case 7 -> {
-                requireOperands(word, 5, "G3D CAM_POS requires dest, 7, x_milli, y_milli, z_milli");
-                gameEngine.set3DCamPos(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-                yield 1;
-            }
-            case 8 -> {
-                requireOperands(word, 5, "G3D CAM_LOOKAT requires dest, 8, tx_milli, ty_milli, tz_milli");
-                gameEngine.set3DCamLookAt(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-                yield 1;
-            }
-            case 9 -> {
-                requireOperands(word, 5, "G3D CAM_PROJ requires dest, 9, fov_deg, near_milli, far_milli");
-                gameEngine.set3DCamProj(readOperand(word, 2), readOperand(word, 3), readOperand(word, 4));
-                yield 1;
-            }
-            case 10 -> {
-                requireOperands(word, 4, "G3D AMBIENT_LIGHT requires dest, 10, color, intensity_milli");
-                gameEngine.set3DAmbientLight(readOperand(word, 2), readOperand(word, 3));
-                yield 1;
-            }
-            case 11 -> {
-                requireOperands(word, 7, "G3D DIR_LIGHT requires dest, 11, dx_milli, dy_milli, dz_milli, color, intensity_milli");
-                gameEngine.set3DDirLight(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6)
-                );
-                yield 1;
-            }
-            case 12 -> {
-                requireOperands(word, 3, "G3D RENDER requires dest, 12, bg_color");
-                yield gameEngine.render3D(readOperand(word, 2));
-            }
-            case 13 -> {
-                requireOperands(word, 4, "G3D GET requires dest, 13, id, prop");
-                yield gameEngine.get3DProp(readOperand(word, 2), readOperand(word, 3));
-            }
-            case 14 -> {
-                requireOperands(word, 2, "G3D CLEAR requires dest, 14");
-                gameEngine.reset3D();
-                yield 1;
-            }
-            default -> -1;
-        };
-        writeOperand(word, 0, res);
-        updateFlags(res);
-    }
-
-    private void execGMath(long word) {
-        if (opCount(word) < 3) {
-            throw new IllegalArgumentException("GMATH requires dest, subop, args...");
-        }
-        int subOp = readOperand(word, 1);
-        int res = switch (subOp) {
-            case 0, 1, 6 -> {
-                requireOperands(word, 3, "GMATH SIN/COS/SQRT requires dest, subop, value");
-                yield VirtualGameEngine.mathOp(subOp, readOperand(word, 2), 0, 0, 0);
-            }
-            case 2 -> {
-                requireOperands(word, 4, "GMATH ATAN2 requires dest, 2, dy, dx");
-                yield VirtualGameEngine.mathOp(2, readOperand(word, 2), readOperand(word, 3), 0, 0);
-            }
-            case 3 -> {
-                requireOperands(word, 6, "GMATH DIST requires dest, 3, x1, y1, x2, y2");
-                yield VirtualGameEngine.mathOp(3, readOperand(word, 2), readOperand(word, 3), readOperand(word, 4), readOperand(word, 5));
-            }
-            case 4, 5 -> {
-                requireOperands(word, 5, "GMATH LERP/CLAMP requires dest, subop, a, b, c");
-                yield VirtualGameEngine.mathOp(subOp, readOperand(word, 2), readOperand(word, 3), readOperand(word, 4), 0);
-            }
-            default -> 0;
-        };
-        writeOperand(word, 0, res);
-        updateFlags(res);
-    }
-
-    private void execGFrame(long word, int currentPc) {
-        if (opCount(word) < 2) {
-            throw new IllegalArgumentException("GFRAME requires dest, subop [, args...]");
-        }
-        int subOp = readOperand(word, 1);
-        if (subOp == 6) {
-            requireOperands(word, 2, "GFRAME FLIP requires dest, 6");
-            if (isUsingGpu() && !gpu.trySubmitPresentFrame(gameEngine.getCanvas())) {
-                // Retry without publishing a result or advancing the frame counter. Waiting
-                // on the existing work also keeps the headless fallback bounded per slice.
-                pc = currentPc;
-                pendingGpuFence = gpu.captureCompletionFence();
-                jitSliceYielded = true;
-                gpu.wakeWorker();
-                return;
-            }
-        }
-        int res = switch (subOp) {
-            case 0 -> {
-                requireOperands(word, 3, "GFRAME BEGIN requires dest, 0, target_fps");
-                long now = frameTimeSupplier.getAsLong();
-                yield gameEngine.beginFrame(now / 1_000_000L, readOperand(word, 2), now);
-            }
-            case 1 -> {
-                requireOperands(word, 3, "GFRAME CLEAR requires dest, 1, color");
-                gameEngine.clear(readOperand(word, 2));
-                yield 1;
-            }
-            case 2 -> {
-                requireOperands(word, 7, "GFRAME RECT requires dest, 2, x, y, w, h, color");
-                gameEngine.fillRect(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6)
-                );
-                yield 1;
-            }
-            case 3 -> {
-                requireOperands(word, 7, "GFRAME LINE requires dest, 3, x0, y0, x1, y1, color");
-                gameEngine.drawLine(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6)
-                );
-                yield 1;
-            }
-            case 4 -> {
-                requireOperands(word, 7, "GFRAME CIRCLE requires dest, 4, cx, cy, r, color, filled");
-                gameEngine.drawCircle(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        readOperand(word, 4),
-                        readOperand(word, 5),
-                        readOperand(word, 6) != 0
-                );
-                yield 1;
-            }
-            case 5 -> {
-                requireOperands(word, 7, "GFRAME TEXT requires dest, 5, x, y, text_ptr, color, scale");
-                int textPtr = readOperand(word, 4);
-                String text = textPtr == 0 ? "" : readGuestString(textPtr, 512);
-                yield gameEngine.drawText(
-                        readOperand(word, 2),
-                        readOperand(word, 3),
-                        text,
-                        readOperand(word, 5),
-                        readOperand(word, 6)
-                );
-            }
-            case 6 -> {
-                requireOperands(word, 2, "GFRAME FLIP requires dest, 6");
-                displayMode = 1;
-                gpu.setDisplayMode(1);
-                int[] canvas = gameEngine.getCanvas();
-                if (isUsingGpu()) {
-                    pendingGpuFence = gpu.captureCompletionFence();
-                } else {
-                    synchronized (fbLock) {
-                        System.arraycopy(canvas, 0, framebuffer, 0, framebuffer.length);
-                    }
-                }
-                markFbDirty();
-                gameEngine.finishFrame();
-                if (!pollGpuFence() || gameEngine.isFramePacingPending(frameTimeSupplier.getAsLong())) {
-                    jitSliceYielded = true;
-                }
-                yield gameEngine.incrementFrameCount();
-            }
-            case 7 -> {
-                requireOperands(word, 2, "GFRAME FPS requires dest, 7");
-                yield gameEngine.getFps();
-            }
-            case 8 -> {
-                requireOperands(word, 2, "GFRAME DT requires dest, 8");
-                yield gameEngine.getLastDtMs();
-            }
-            default -> 0;
-        };
-        writeOperand(word, 0, res);
-        updateFlags(res);
     }
 
     private void trimTerminalOutput() {
@@ -1817,9 +1188,6 @@ public class VirtualCpu {
         this.flagZ = ctx.flagZ();
         this.flagS = ctx.flagS();
         this.inInterruptHandler = !interruptStack.isEmpty();
-        if (!inInterruptHandler && gameEngine.isFramePacingPending(frameTimeSupplier.getAsLong())) {
-            jitSliceYielded = true;
-        }
     }
 
     private void execInt(long word, int currentPc) {
@@ -1834,41 +1202,9 @@ public class VirtualCpu {
             inInterruptHandler = true;
             regA = vec;
             pc = ivt.get(vec);
-        } else if (ByteCompression.isService(vec)) {
-            pendingCompression = ByteCompression.submit(vec, ram, regA, regB, regC, regD);
-            pendingCompressionResumePc = pc;
-            // A world snapshot can safely replay this pure byte operation after reload:
-            // input registers/RAM remain intact until completion is committed under executionLock.
-            pc = currentPc;
-            if (!pollCompression()) jitSliceYielded = true;
         } else {
             triggerException(vec, "Software interrupt " + vec, currentPc, BinaryBytecode.formatInstructionSummary(word));
         }
-    }
-
-    private boolean pollCompression() {
-        if (pendingCompression == null) return true;
-        ByteCompression.Outcome result = pendingCompression.poll();
-        if (result == null) return false;
-        if (result.error() != 0) {
-            regA = result.error();
-        } else {
-            byte[] bytes = result.bytes();
-            int destination = pendingCompression.destination();
-            for (int i = 0; i < bytes.length; i++) ram[destination + i] = Byte.toUnsignedInt(bytes[i]);
-            regA = bytes.length;
-        }
-        pendingCompression = null;
-        pc = pendingCompressionResumePc;
-        pendingCompressionResumePc = 0;
-        updateFlags(regA);
-        return true;
-    }
-
-    private void cancelCompression() {
-        if (pendingCompression != null) pendingCompression.cancel();
-        pendingCompression = null;
-        pendingCompressionResumePc = 0;
     }
 
     public void triggerException(int vector, String description, int lineNum, String lineCode) {
@@ -1893,7 +1229,6 @@ public class VirtualCpu {
         errorMessage = "Exception not handled: " + description + (lineNum >= 0 ? " at line " + lineNum + ": '" + lineCode + "'" : "");
         flushLineBuffer();
         terminalOutput.add("[CPU EXCEPTION] " + errorMessage);
-        markTerminalDirty();
     }
 
     public void queueResetInterrupt() {
@@ -1984,7 +1319,6 @@ public class VirtualCpu {
             lineBuffer.setLength(0);
             utf8ByteBuf.reset();
         }
-        markTerminalDirty();
     }
 
     private void execInpad(long word) {
@@ -2241,7 +1575,6 @@ public class VirtualCpu {
         }
 
         byte[] targetBinary = driveBinaries.get(drive);
-        byte[] targetRomfs = driveRomfs.getOrDefault(drive, new byte[0]);
         if (targetBinary == null || targetBinary.length == 0) {
             byte[] bytes = readDrivePrefix(drive, 16 * 1024 * 1024);
             if (bytes != null && ((bytes.length >= 4
@@ -2252,7 +1585,6 @@ public class VirtualCpu {
                 try {
                     ScProjectFile.ParsedProject parsed = ScProjectFile.parseBytes(bytes, "drive" + drive + ".sc");
                     targetBinary = parsed.bytecode();
-                    targetRomfs = parsed.romfs();
                 } catch (IllegalArgumentException e) {
                     triggerException(VEC_GENERAL_EXCEPTION, "Invalid drive .sc package: " + e.getMessage(), currentPc, summary);
                     return;
@@ -2293,8 +1625,6 @@ public class VirtualCpu {
         networkPort.reset();
         peripheralBus.reset();
         applyBinaryImage(targetBinary);
-        setActiveRomfs(targetRomfs);
-        this.gameEngine.reset();
         loadStaticData();
         this.callStack.clear();
         this.callSp = 0;
@@ -2310,8 +1640,7 @@ public class VirtualCpu {
         requireOperands(word, 1, "FBMODE requires mode");
         int mode = readOperand(word, 0);
         displayMode = mode;
-        gpu.setDisplayMode(mode);
-        markFbDirty();
+        fbDirty = true;
     }
 
     private void execFbSet(long word) {
@@ -2319,14 +1648,10 @@ public class VirtualCpu {
         int x = readOperand(word, 0);
         int y = readOperand(word, 1);
         int color = readOperand(word, 2);
-        if (isUsingGpu()) {
-            gpu.submitSetPixel(x, y, color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
         if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
             framebuffer[y * FB_WIDTH + x] = color;
-            markFbDirty();
+            fbDirty = true;
         }
     }
 
@@ -2335,9 +1660,7 @@ public class VirtualCpu {
         int x = readOperand(word, 1);
         int y = readOperand(word, 2);
         int color = 0;
-        if (isUsingGpu()) {
-            color = gpu.getBackPixel(x, y);
-        } else if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
+        if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
             color = framebuffer[y * FB_WIDTH + x];
         }
         writeOperand(word, 0, color);
@@ -2346,15 +1669,11 @@ public class VirtualCpu {
     private void execFbClr(long word) {
         requireOperands(word, 1, "FBCLR requires color");
         int color = readOperand(word, 0);
-        if (isUsingGpu()) {
-            gpu.submitClear(color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
         synchronized (fbLock) {
             Arrays.fill(framebuffer, color);
         }
-        markFbDirty();
+        fbDirty = true;
     }
 
     private void execFbRect(long word) {
@@ -2364,10 +1683,6 @@ public class VirtualCpu {
         int rw = readOperand(word, 2);
         int rh = readOperand(word, 3);
         int color = readOperand(word, 4);
-        if (isUsingGpu()) {
-            gpu.submitFillRect(rx, ry, rw, rh, color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
 
         int xStart = Math.max(0, rx);
@@ -2382,7 +1697,7 @@ public class VirtualCpu {
                     Arrays.fill(framebuffer, rowOffset + xStart, rowOffset + xEnd, color);
                 }
             }
-            markFbDirty();
+            fbDirty = true;
         }
     }
 
@@ -2393,10 +1708,6 @@ public class VirtualCpu {
         int x1 = readOperand(word, 2);
         int y1 = readOperand(word, 3);
         int color = readOperand(word, 4);
-        if (isUsingGpu()) {
-            gpu.submitDrawLine(x0, y0, x1, y1, color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
 
         long dx = Math.abs((long) x1 - x0);
@@ -2425,7 +1736,7 @@ public class VirtualCpu {
                 }
             }
         }
-        markFbDirty();
+        fbDirty = true;
     }
 
     private void execFbLit(long word) {
@@ -2435,10 +1746,6 @@ public class VirtualCpu {
         int ramSrc = readOperand(word, 2);
         int bw = readOperand(word, 3);
         int bh = readOperand(word, 4);
-        if (isUsingGpu()) {
-            gpu.submitBlitFromRam(dx, dy, ram, ramSrc, bw, bh, false);
-            return;
-        }
 
         synchronized (fbLock) {
             for (int py = 0; py < bh; py++) {
@@ -2456,152 +1763,7 @@ public class VirtualCpu {
                 }
             }
         }
-        markFbDirty();
-    }
-
-    // --- GPU & Graphics Handler Instructions ---
-    private void requireGpuInstalled() {
-        if (!gpu.isInstalled()) {
-            throw new IllegalStateException("GPU hardware instruction requires an installed GPU");
-        }
-    }
-
-    private void requireGpuFeature(String feature) {
-        requireGpuInstalled();
-        if (!gpu.supportsFeature(feature)) {
-            throw new IllegalStateException("GPU feature not supported by hardware: " + feature);
-        }
-    }
-
-    private void execGfxSel(long word) {
-        requireOperands(word, 1, "GFXSEL requires mode");
-        int mode = readOperand(word, 0);
-        GraphicsHandler target = switch (mode) {
-            case 1 -> GraphicsHandler.CPU;
-            case 2 -> GraphicsHandler.GPU;
-            default -> GraphicsHandler.AUTO;
-        };
-        setGraphicsHandler(target);
-        flagZ = !isUsingGpu();
-        flagS = false;
-    }
-
-    private void execGfxStat(long word) {
-        int count = opCount(word);
-        if (count < 1 || count > 2) {
-            throw new IllegalArgumentException("GFXSTAT requires dest [, query]");
-        }
-        int query = count == 2 ? readOperand(word, 1) : 0;
-        int result = switch (query) {
-            case 0 -> gpu.isInstalled() ? 1 : 0;
-            case 1 -> isUsingGpu() ? 1 : 0;
-            case 2 -> graphicsHandler.ordinal();
-            case 3 -> gpu.getVramCapacityBytes();
-            case 4 -> gpu.getVramCapacityBytes() / 1024;
-            case 5 -> (int) gpu.getCommandsExecuted();
-            case 6 -> gpu.getComputeUnits();
-            case 7 -> gpu.isBusy() ? 1 : 0;
-            case 8 -> gpu.getFramesPresented();
-            default -> 0;
-        };
-        writeOperand(word, 0, result);
-        flagZ = (result == 0);
-        flagS = (result < 0);
-    }
-
-    private void execGpuClr(long word) {
-        requireGpuFeature("GPUCLR");
-        requireOperands(word, 1, "GPUCLR requires color");
-        int color = readOperand(word, 0);
-        gpu.submitClear(color);
-    }
-
-    private void execGpuRect(long word) {
-        requireGpuFeature("GPURECT");
-        requireOperands(word, 5, "GPURECT requires x, y, w, h, color");
-        gpu.submitFillRect(
-                readOperand(word, 0),
-                readOperand(word, 1),
-                readOperand(word, 2),
-                readOperand(word, 3),
-                readOperand(word, 4)
-        );
-    }
-
-    private void execGpuLine(long word) {
-        requireGpuFeature("GPULINE");
-        requireOperands(word, 5, "GPULINE requires x1, y1, x2, y2, color");
-        gpu.submitDrawLine(
-                readOperand(word, 0),
-                readOperand(word, 1),
-                readOperand(word, 2),
-                readOperand(word, 3),
-                readOperand(word, 4)
-        );
-    }
-
-    private void execGpuCirc(long word) {
-        requireGpuFeature("GPUCIRC");
-        int count = opCount(word);
-        if (count < 4 || count > 5) {
-            throw new IllegalArgumentException("GPUCIRC requires cx, cy, r, color [, filled]");
-        }
-        int cx = readOperand(word, 0);
-        int cy = readOperand(word, 1);
-        int r = readOperand(word, 2);
-        int color = readOperand(word, 3);
-        boolean filled = count < 5 || readOperand(word, 4) != 0;
-        gpu.submitDrawCircle(cx, cy, r, color, filled);
-    }
-
-    private void execGpuTri(long word) {
-        requireGpuFeature("GPUTRI");
-        requireOperands(word, 1, "GPUTRI requires addr");
-        int addr = readOperand(word, 0);
-        verifyRamBuffer(addr, 7);
-        gpu.submitFillTriangle(
-                ram[addr],
-                ram[addr + 1],
-                ram[addr + 2],
-                ram[addr + 3],
-                ram[addr + 4],
-                ram[addr + 5],
-                ram[addr + 6]
-        );
-    }
-
-    private void execGpuVram(long word) {
-        requireGpuFeature("GPUVRAM");
-        requireOperands(word, 3, "GPUVRAM requires vram_offset, ram_src, count");
-        int vramOffset = readOperand(word, 0);
-        int ramSrc = readOperand(word, 1);
-        int count = readOperand(word, 2);
-        gpu.uploadVram(vramOffset, ram, ramSrc, count);
-    }
-
-    private void execGpuBlit(long word) {
-        requireGpuFeature("GPUBLIT");
-        requireOperands(word, 5, "GPUBLIT requires x, y, vram_offset, w, h");
-        gpu.submitBlitFromVram(
-                readOperand(word, 0),
-                readOperand(word, 1),
-                readOperand(word, 2),
-                readOperand(word, 3),
-                readOperand(word, 4),
-                true
-        );
-    }
-
-    private void execGpuSwap() {
-        requireGpuFeature("GPUSWAP");
-        displayMode = 1;
-        gpu.setDisplayMode(1);
-        gpu.submitSwap();
-        markFbDirty();
-    }
-
-    private void execGpuSync() {
-        jitGpuSync();
+        fbDirty = true;
     }
 
     // --- Audio Instructions ---
@@ -2671,125 +1833,19 @@ public class VirtualCpu {
 
     public int[] getFramebuffer() { return framebuffer; }
     public boolean isFbDirty() { return fbDirty; }
-    public void setFbDirty(boolean dirty) {
-        this.fbDirty = dirty;
-        if (dirty) {
-            wakeSyncWorker();
-        }
-    }
+    public void setFbDirty(boolean dirty) { this.fbDirty = dirty; }
     public int getDisplayMode() { return displayMode; }
     public void setDisplayMode(int mode) {
         if (this.displayMode != mode) {
             this.displayMode = mode;
             markFbDirty();
         }
-        this.gpu.setDisplayMode(mode);
-    }
-
-    public VirtualGpu getGpu() { return gpu; }
-
-    public void configureGpu(GpuData gpuData) {
-        if (gpu.isSameConfig(gpuData)) {
-            if (state == State.RUNNING && gpu.isInstalled() && gpu.getState() == VirtualGpu.State.OFF) {
-                gpu.powerOn();
-            } else if (!gpu.isInstalled() && gpu.getState() != VirtualGpu.State.OFF) {
-                gpu.powerOff();
-            }
-            return;
-        }
-        gpu.configure(gpuData);
-        if (state == State.RUNNING && gpu.isInstalled()) {
-            gpu.powerOn();
-        } else if (!gpu.isInstalled()) {
-            gpu.powerOff();
-        }
-        markFbDirty();
-    }
-
-    public void configureGpu(boolean present, String archName, int vramBytes, int computeUnits) {
-        if (gpu.isSameConfigHardware(present, archName, vramBytes, computeUnits)) {
-            if (state == State.RUNNING && gpu.isInstalled() && gpu.getState() == VirtualGpu.State.OFF) {
-                gpu.powerOn();
-            }
-            return;
-        }
-        gpu.configureHardware(present, archName, vramBytes, computeUnits);
-        if (state == State.RUNNING && gpu.isInstalled()) {
-            gpu.powerOn();
-        } else if (!gpu.isInstalled()) {
-            gpu.powerOff();
-        }
-        markFbDirty();
-    }
-
-    public GraphicsHandler getGraphicsHandler() { return graphicsHandler; }
-
-    public void setGraphicsHandler(GraphicsHandler handler) {
-        this.graphicsHandler = (handler == null) ? GraphicsHandler.AUTO : handler;
-        markFbDirty();
-        this.gpu.setFbDirty(true);
-    }
-
-    public void cycleGraphicsHandler() {
-        GraphicsHandler next = switch (graphicsHandler) {
-            case AUTO -> GraphicsHandler.CPU;
-            case CPU -> gpu.isInstalled() ? GraphicsHandler.GPU : GraphicsHandler.AUTO;
-            case GPU -> GraphicsHandler.AUTO;
-        };
-        setGraphicsHandler(next);
-    }
-
-    public boolean isUsingGpu() {
-        if (!gpu.isInstalled()) return false;
-        return graphicsHandler == GraphicsHandler.AUTO || graphicsHandler == GraphicsHandler.GPU;
-    }
-
-    public int[] getActiveFramebuffer() {
-        if (isUsingGpu()) {
-            gpu.flush();
-            return gpu.getFrontBuffer();
-        }
-        return framebuffer;
-    }
-
-    public int[] snapshotActiveFramebuffer() {
-        if (isUsingGpu()) {
-            return gpu.snapshotFrontBuffer();
-        }
-        return framebuffer.clone();
     }
 
     public int[] snapshotActiveFramebufferForSave() {
-        if (isUsingGpu()) {
-            return gpu.snapshotFrontBuffer();
-        }
         synchronized (fbLock) {
             return framebuffer.clone();
         }
-    }
-
-    public int snapshotActiveDisplay(int[] dest) {
-        if (isUsingGpu()) {
-            this.fbDirty = false;
-            return gpu.consumeFrontBuffer(dest);
-        }
-        synchronized (fbLock) {
-            int mode = this.displayMode;
-            if (mode == 1 && dest != null && dest.length >= framebuffer.length) {
-                System.arraycopy(framebuffer, 0, dest, 0, framebuffer.length);
-            }
-            this.fbDirty = false;
-            return mode;
-        }
-    }
-
-    public boolean isAnyFbDirty() {
-        return fbDirty || (isUsingGpu() && gpu.isFbDirty());
-    }
-
-    public void clearAllFbDirty() {
-        fbDirty = false;
-        gpu.setFbDirty(false);
     }
 
     private boolean isNewlineFlag(long word) {
@@ -2823,8 +1879,6 @@ public class VirtualCpu {
         }
         if (shouldFlush) {
             flushLineBuffer();
-        } else {
-            markTerminalDirty();
         }
     }
 
@@ -2843,8 +1897,6 @@ public class VirtualCpu {
         }
         if (shouldFlush) {
             flushLineBuffer();
-        } else {
-            markTerminalDirty();
         }
     }
 
@@ -2869,7 +1921,6 @@ public class VirtualCpu {
                     if (terminalOutput.size() > 60) {
                         terminalOutput.remove(0);
                     }
-                    markTerminalDirty();
                 } else {
                     flushLineBuffer();
                 }
@@ -2916,8 +1967,6 @@ public class VirtualCpu {
 
         if (needsFlush) {
             flushLineBuffer();
-        } else {
-            markTerminalDirty();
         }
     }
 
@@ -2935,13 +1984,11 @@ public class VirtualCpu {
     }
 
     private void flushLineBuffer() {
-        boolean changed = false;
         synchronized (lineBuffer) {
             flushUtf8();
             if (lineBuffer.length() > 0) {
                 String content = lineBuffer.toString();
                 lineBuffer.setLength(0);
-                changed = true;
                 if (content.contains("\n")) {
                     String[] split = content.split("\n", -1);
                     for (int i = 0; i < split.length - 1; i++) {
@@ -2960,9 +2007,6 @@ public class VirtualCpu {
                     }
                 }
             }
-        }
-        if (changed) {
-            markTerminalDirty();
         }
     }
 
@@ -3067,6 +2111,8 @@ public class VirtualCpu {
     public void setFlagZ(boolean flagZ) { this.flagZ = flagZ; }
     public boolean isFlagS() { return flagS; }
     public void setFlagS(boolean flagS) { this.flagS = flagS; }
+    public int getCycles() { return cycles; }
+    public void setCycles(int cycles) { this.cycles = cycles; }
     public String getErrorMessage() { return errorMessage; }
     public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
 
@@ -3149,12 +2195,6 @@ public class VirtualCpu {
         networkPort.reset();
         peripheralBus.reset();
         applyBinaryImage(scbcBytes);
-    }
-
-    public void loadBinaryImage(byte[] scbcBytes, byte[] romfs) {
-        setBiosRomfs(romfs);
-        setActiveRomfs(romfs);
-        loadBinaryImage(scbcBytes);
     }
 
     public void loadProgramImage(List<String> lines) {
@@ -3342,7 +2382,6 @@ public class VirtualCpu {
             this.lineBuffer.setLength(0);
             this.utf8ByteBuf.reset();
         }
-        markTerminalDirty();
     }
 
     public Set<String> getSupportedInstructions() { return supportedInstructions; }
@@ -3453,53 +2492,6 @@ public class VirtualCpu {
         }
     }
 
-    public void setBiosRomfs(byte[] romfs) {
-        this.biosRomfs = (romfs == null || romfs.length == 0)
-                ? new byte[0]
-                : Arrays.copyOf(romfs, romfs.length);
-    }
-
-    public byte[] getBiosRomfs() {
-        return Arrays.copyOf(this.biosRomfs, this.biosRomfs.length);
-    }
-
-    public void setActiveRomfs(byte[] romfs) {
-        if (romfs == null || romfs.length == 0) {
-            this.activeRomfsBytes = new byte[0];
-            this.activeRomfs = RomFs.EMPTY;
-            return;
-        }
-        byte[] copy = Arrays.copyOf(romfs, romfs.length);
-        try {
-            this.activeRomfs = RomFs.decode(copy);
-            this.activeRomfsBytes = copy;
-        } catch (IllegalArgumentException ignored) {
-            this.activeRomfs = RomFs.EMPTY;
-            this.activeRomfsBytes = new byte[0];
-        }
-    }
-
-    public byte[] getActiveRomfs() {
-        return Arrays.copyOf(this.activeRomfsBytes, this.activeRomfsBytes.length);
-    }
-
-    public void setDriveRomfs(int drive, byte[] romfs) {
-        if (romfs != null && romfs.length > 0) {
-            this.driveRomfs.put(drive, Arrays.copyOf(romfs, romfs.length));
-        } else {
-            this.driveRomfs.remove(drive);
-        }
-    }
-
-    public byte[] getDriveRomfs(int drive) {
-        byte[] data = this.driveRomfs.get(drive);
-        return data == null ? new byte[0] : Arrays.copyOf(data, data.length);
-    }
-
-    public VirtualGameEngine getGameEngine() {
-        return gameEngine;
-    }
-
     // --- JIT Runtime Helpers (invoked by ASM-generated CpuJitCompiler classes) ---
 
     static int jitReadRam(int[] ram, int addr) {
@@ -3539,7 +2531,6 @@ public class VirtualCpu {
         flushLineBuffer();
         terminalOutput.add("[PROGRAM TERMINATED: END OF FILE]");
         trimTerminalOutput();
-        markTerminalDirty();
     }
 
     void jitExecHlt() {
@@ -3547,7 +2538,6 @@ public class VirtualCpu {
         flushLineBuffer();
         terminalOutput.add("[EXECUTION HALTED]");
         trimTerminalOutput();
-        markTerminalDirty();
     }
 
     boolean jitPeriodicCheck(long startNanos) {
@@ -3651,15 +2641,10 @@ public class VirtualCpu {
 
     void jitFbMode(int mode) {
         displayMode = mode;
-        gpu.setDisplayMode(mode);
         markFbDirty();
     }
 
     void jitFbSet(int x, int y, int color) {
-        if (isUsingGpu()) {
-            gpu.submitSetPixel(x, y, color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
         if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
             framebuffer[y * FB_WIDTH + x] = color;
@@ -3668,19 +2653,13 @@ public class VirtualCpu {
     }
 
     int jitFbGet(int x, int y) {
-        if (isUsingGpu()) {
-            return gpu.getBackPixel(x, y);
-        } else if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
+        if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
             return framebuffer[y * FB_WIDTH + x];
         }
         return 0;
     }
 
     void jitFbClr(int color) {
-        if (isUsingGpu()) {
-            gpu.submitClear(color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
         synchronized (fbLock) {
             Arrays.fill(framebuffer, color);
@@ -3689,10 +2668,6 @@ public class VirtualCpu {
     }
 
     void jitFbRect(int rx, int ry, int rw, int rh, int color) {
-        if (isUsingGpu()) {
-            gpu.submitFillRect(rx, ry, rw, rh, color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
 
         int xStart = Math.max(0, rx);
@@ -3712,10 +2687,6 @@ public class VirtualCpu {
     }
 
     void jitFbLine(int x0, int y0, int x1, int y1, int color) {
-        if (isUsingGpu()) {
-            gpu.submitDrawLine(x0, y0, x1, y1, color);
-            return;
-        }
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
 
         long dx = Math.abs((long) x1 - x0);
@@ -3748,11 +2719,6 @@ public class VirtualCpu {
     }
 
     void jitFbLit(int dx, int dy, int ramSrc, int bw, int bh) {
-        if (isUsingGpu()) {
-            gpu.submitBlitFromRam(dx, dy, ram, ramSrc, bw, bh, false);
-            return;
-        }
-
         synchronized (fbLock) {
             for (int py = 0; py < bh; py++) {
                 int targetY = dy + py;
@@ -3774,132 +2740,11 @@ public class VirtualCpu {
 
     void jitFbSwap() {
         displayMode = 1;
-        gpu.setDisplayMode(1);
-        if (isUsingGpu()) {
-            gpu.submitSwap();
-        }
         markFbDirty();
-    }
-
-    boolean jitGfxSel(int mode) {
-        GraphicsHandler target = switch (mode) {
-            case 1 -> GraphicsHandler.CPU;
-            case 2 -> GraphicsHandler.GPU;
-            default -> GraphicsHandler.AUTO;
-        };
-        setGraphicsHandler(target);
-        flagZ = !isUsingGpu();
-        flagS = false;
-        return flagZ;
-    }
-
-    int jitGfxStat(int query) {
-        return switch (query) {
-            case 0 -> gpu.isInstalled() ? 1 : 0;
-            case 1 -> isUsingGpu() ? 1 : 0;
-            case 2 -> graphicsHandler.ordinal();
-            case 3 -> gpu.getVramCapacityBytes();
-            case 4 -> gpu.getVramCapacityBytes() / 1024;
-            case 5 -> (int) gpu.getCommandsExecuted();
-            case 6 -> gpu.getComputeUnits();
-            case 7 -> gpu.isBusy() ? 1 : 0;
-            case 8 -> gpu.getFramesPresented();
-            default -> 0;
-        };
-    }
-
-    void jitGpuClr(int color) {
-        requireGpuFeature("GPUCLR");
-        gpu.submitClear(color);
-    }
-
-    void jitGpuRect(int x, int y, int w, int h, int color) {
-        requireGpuFeature("GPURECT");
-        gpu.submitFillRect(x, y, w, h, color);
-    }
-
-    void jitGpuLine(int x0, int y0, int x1, int y1, int color) {
-        requireGpuFeature("GPULINE");
-        gpu.submitDrawLine(x0, y0, x1, y1, color);
-    }
-
-    void jitGpuCirc(int cx, int cy, int r, int color, int filled) {
-        requireGpuFeature("GPUCIRC");
-        gpu.submitDrawCircle(cx, cy, r, color, filled != 0);
-    }
-
-    void jitGpuTri(int addr) {
-        requireGpuFeature("GPUTRI");
-        verifyRamBuffer(addr, 7);
-        gpu.submitFillTriangle(
-                ram[addr],
-                ram[addr + 1],
-                ram[addr + 2],
-                ram[addr + 3],
-                ram[addr + 4],
-                ram[addr + 5],
-                ram[addr + 6]
-        );
-    }
-
-    void jitGpuVram(int vramOffset, int ramSrc, int count) {
-        requireGpuFeature("GPUVRAM");
-        gpu.uploadVram(vramOffset, ram, ramSrc, count);
-    }
-
-    void jitGpuBlit(int x, int y, int vramOffset, int w, int h) {
-        requireGpuFeature("GPUBLIT");
-        gpu.submitBlitFromVram(x, y, vramOffset, w, h, true);
-    }
-
-    void jitGpuSwap() {
-        requireGpuFeature("GPUSWAP");
-        displayMode = 1;
-        gpu.setDisplayMode(1);
-        gpu.submitSwap();
-        markFbDirty();
-    }
-
-    void jitGpuSync() {
-        requireGpuFeature("GPUSYNC");
-        pendingGpuFence = gpu.captureCompletionFence();
-        if (!pollGpuFence()) jitSliceYielded = true;
-    }
-
-    /** Stalls guest execution without holding a GPU lock or blocking a shared CPU worker. */
-    private boolean pollGpuFence() {
-        if (pendingGpuFence < 0L) return true;
-        if (!gpu.isFenceComplete(pendingGpuFence)) {
-            if (gpu.hasActiveWorker()) {
-                gpu.wakeWorker();
-            } else {
-                // Direct/headless callers still make progress. Check the budget after each
-                // primitive rather than allowing a whole batch of expensive clears to overrun it.
-                long startNanos = System.nanoTime();
-                long budgetNanos = Math.min(activeSliceBudgetNanos, 1_000_000L);
-                for (int i = 0; i < 256 && !gpu.isFenceComplete(pendingGpuFence); i++) {
-                    if (gpu.tryTick(1) == 0 || System.nanoTime() - startNanos >= budgetNanos) break;
-                }
-            }
-        }
-        if (!gpu.isFenceComplete(pendingGpuFence)) return false;
-        pendingGpuFence = -1L;
-        return true;
-    }
-
-    private boolean pollGameFrame() {
-        if (!gameEngine.isFramePacingPending(frameTimeSupplier.getAsLong())) return true;
-        // Keyboard/mouse/timer handlers can run while the next frame waits for its deadline.
-        checkTimerTrigger();
-        checkAndDispatchInterrupt();
-        return inInterruptHandler;
     }
 
     synchronized void jitAPushVal(int rawSample) {
         enqueueAudioSample((byte) (rawSample & 0xFF));
-        if (audioCount >= 512) {
-            wakeSyncWorker();
-        }
     }
 
     synchronized void jitABufwVal(int ramSrc, int count) {
@@ -3919,9 +2764,6 @@ public class VirtualCpu {
         ensureAudioQueueCapacity(audioCount + copyCount);
         for (int rAddr = start; rAddr < end; rAddr++) {
             enqueueAudioSample((byte) (ram[rAddr] & 0xFF));
-        }
-        if (audioCount >= 512) {
-            wakeSyncWorker();
         }
     }
 
@@ -3951,13 +2793,11 @@ public class VirtualCpu {
                 }
             }
             audioTriggered = true;
-            wakeSyncWorker();
         }
     }
 
     synchronized void jitAPlay() {
         audioTriggered = true;
-        wakeSyncWorker();
     }
 
     void jitExecComplex(long word, int currentPc) {

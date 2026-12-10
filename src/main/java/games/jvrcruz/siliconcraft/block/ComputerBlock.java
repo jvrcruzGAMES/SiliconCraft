@@ -4,7 +4,6 @@ import com.mojang.serialization.MapCodec;
 import games.jvrcruz.siliconcraft.blockentity.ComputerBlockEntity;
 import games.jvrcruz.siliconcraft.data.SocData;
 import games.jvrcruz.siliconcraft.init.ModBlocks;
-import games.jvrcruz.siliconcraft.init.ModBlockEntities;
 import games.jvrcruz.siliconcraft.init.ModDataComponents;
 import games.jvrcruz.siliconcraft.init.ModItems;
 import net.minecraft.core.BlockPos;
@@ -91,9 +90,7 @@ public class ComputerBlock extends BaseEntityBlock {
     @Nullable
     @Override
     public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> blockEntityType) {
-        if (level.isClientSide) return null;
-        return createTickerHelper(blockEntityType, ModBlockEntities.COMPUTER.get(),
-                (lvl, pos, st, be) -> be.tick(lvl, pos, st));
+        return null;
     }
 
     @Override

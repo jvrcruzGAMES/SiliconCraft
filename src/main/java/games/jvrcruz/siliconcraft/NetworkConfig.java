@@ -90,5 +90,6 @@ public final class NetworkConfig {
                 hosts, Set.copyOf(PORTS.get()), TIMEOUT.get(), TRANSFER.get(),
                 WEBSOCKET.get(), SMTP.get(), IMAP.get(), HTTP3.get(), NON_PUBLIC.get(),
                 new NetworkPolicy.ListenOptions(OPEN_PORTS.get(), NetworkPolicy.ListenOptions.parsePorts(LISTEN_PORTS.get()), LISTEN_KEYSTORE.get()));
+        games.jvrcruz.siliconcraft.vm.ActiveComputerSyncRegistry.refreshNetworkPolicies();
     }
 }

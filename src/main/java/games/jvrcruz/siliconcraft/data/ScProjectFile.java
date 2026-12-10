@@ -27,7 +27,6 @@ import java.util.zip.GZIPInputStream;
  *     <li>{@code manifest} (0x0001, mandatory, must be the first section): stores format header and section directory (ID, flags, offset, size).</li>
  *     <li>{@code metadata} (0x0002, optional): binary metadata about the program (name, target, architecture, required instruction IDs).</li>
  *     <li>{@code program} (0x0003, mandatory): executable 64-bit {@code SCBC} v1 binary image.</li>
- *     <li>{@code romfs} (0x0004, optional): read-only {@code ROMF} v1 asset filesystem image.</li>
  * </ul>
  */
 public final class ScProjectFile {
@@ -35,11 +34,9 @@ public final class ScProjectFile {
     public static final int FORMAT_VERSION = 3;
     public static final int METADATA_VERSION = 1;
     public static final int FLAG_HAS_METADATA = 0x0001;
-    public static final int FLAG_HAS_ROMFS = 0x0002;
     public static final int SECTION_MANIFEST = 0x0001;
     public static final int SECTION_METADATA = 0x0002;
     public static final int SECTION_PROGRAM = 0x0003;
-    public static final int SECTION_ROMFS = 0x0004;
     public static final int MAX_NAME_LENGTH = 128;
 
     private static final int MANIFEST_HEADER_SIZE = 12;
@@ -53,7 +50,6 @@ public final class ScProjectFile {
                 case SECTION_MANIFEST -> "manifest";
                 case SECTION_METADATA -> "metadata";
                 case SECTION_PROGRAM -> "program";
-                case SECTION_ROMFS -> "romfs";
                 default -> "unknown";
             };
         }
@@ -81,8 +77,7 @@ public final class ScProjectFile {
             byte[] bytecode,
             List<String> requiredInstructions,
             boolean hasMetadata,
-            Manifest manifest,
-            byte[] romfs
+            Manifest manifest
     ) {
         public ParsedProject(
                 String name,
@@ -91,19 +86,7 @@ public final class ScProjectFile {
                 byte[] bytecode,
                 List<String> requiredInstructions
         ) {
-            this(name, archName, target, bytecode, requiredInstructions, true, null, new byte[0]);
-        }
-
-        public ParsedProject(
-                String name,
-                String archName,
-                String target,
-                byte[] bytecode,
-                List<String> requiredInstructions,
-                boolean hasMetadata,
-                Manifest manifest
-        ) {
-            this(name, archName, target, bytecode, requiredInstructions, hasMetadata, manifest, new byte[0]);
+            this(name, archName, target, bytecode, requiredInstructions, true, null);
         }
 
         public ParsedProject {
@@ -112,15 +95,10 @@ public final class ScProjectFile {
             target = target == null ? "" : target;
             bytecode = bytecode == null ? new byte[0] : bytecode;
             requiredInstructions = requiredInstructions == null ? List.of() : List.copyOf(requiredInstructions);
-            romfs = romfs == null ? new byte[0] : romfs;
         }
 
         public int getInstructionCount() {
             return BinaryBytecode.getInstructionCount(bytecode);
-        }
-
-        public boolean hasRomfs() {
-            return romfs.length > 0;
         }
 
         public ProgramEntry toProgramEntry() {
@@ -129,8 +107,7 @@ public final class ScProjectFile {
                     name,
                     archName,
                     bytecode,
-                    requiredInstructions,
-                    romfs
+                    requiredInstructions
             );
         }
 
@@ -144,15 +121,13 @@ public final class ScProjectFile {
                     && Objects.equals(target, other.target)
                     && Arrays.equals(bytecode, other.bytecode)
                     && Objects.equals(requiredInstructions, other.requiredInstructions)
-                    && Objects.equals(manifest, other.manifest)
-                    && Arrays.equals(romfs, other.romfs);
+                    && Objects.equals(manifest, other.manifest);
         }
 
         @Override
         public int hashCode() {
             int result = Objects.hash(name, archName, target, requiredInstructions, hasMetadata, manifest);
             result = 31 * result + Arrays.hashCode(bytecode);
-            result = 31 * result + Arrays.hashCode(romfs);
             return result;
         }
 
@@ -160,7 +135,6 @@ public final class ScProjectFile {
         public String toString() {
             return "ParsedProject[name=" + name + ", archName=" + archName + ", target=" + target
                     + ", metadata=" + hasMetadata + ", bytes=" + bytecode.length
-                    + ", romfsBytes=" + romfs.length
                     + ", instructions=" + getInstructionCount() + "]";
         }
     }
@@ -172,7 +146,7 @@ public final class ScProjectFile {
             byte[] bytecode,
             List<String> requiredInstructions
     ) {
-        return buildBytes(name, archName, target, bytecode, requiredInstructions, true, new byte[0]);
+        return buildBytes(name, archName, target, bytecode, requiredInstructions, true);
     }
 
     public static byte[] buildBytes(
@@ -183,18 +157,6 @@ public final class ScProjectFile {
             List<String> requiredInstructions,
             boolean includeMetadata
     ) {
-        return buildBytes(name, archName, target, bytecode, requiredInstructions, includeMetadata, new byte[0]);
-    }
-
-    public static byte[] buildBytes(
-            String name,
-            String archName,
-            String target,
-            byte[] bytecode,
-            List<String> requiredInstructions,
-            boolean includeMetadata,
-            byte[] romfs
-    ) {
         if (bytecode == null || bytecode.length == 0) {
             throw new IllegalArgumentException("Cannot build .sc package with empty bytecode.");
         }
@@ -204,19 +166,13 @@ public final class ScProjectFile {
             throw new IllegalArgumentException("Cannot build .sc package with 0 instructions.");
         }
 
-        byte[] cleanRomfs = (romfs != null && romfs.length > 0) ? romfs : null;
-        if (cleanRomfs != null) {
-            RomFs.decode(cleanRomfs);
-        }
-
         byte[] metadataBytes = includeMetadata
                 ? encodeMetadataSection(name, archName, target, bytecode, requiredInstructions, instrCount)
                 : null;
 
-        int sectionCount = 2 + (metadataBytes != null ? 1 : 0) + (cleanRomfs != null ? 1 : 0);
+        int sectionCount = metadataBytes != null ? 3 : 2;
         int manifestSize = MANIFEST_HEADER_SIZE + sectionCount * SECTION_ENTRY_SIZE;
-        int flags = (metadataBytes != null ? FLAG_HAS_METADATA : 0)
-                | (cleanRomfs != null ? FLAG_HAS_ROMFS : 0);
+        int flags = metadataBytes != null ? FLAG_HAS_METADATA : 0;
 
         List<SectionEntry> entries = new ArrayList<>(sectionCount);
         int cursor = manifestSize;
@@ -227,10 +183,6 @@ public final class ScProjectFile {
         }
         entries.add(new SectionEntry(SECTION_PROGRAM, 0, cursor, bytecode.length));
         cursor += bytecode.length;
-        if (cleanRomfs != null) {
-            entries.add(new SectionEntry(SECTION_ROMFS, 0, cursor, cleanRomfs.length));
-            cursor += cleanRomfs.length;
-        }
 
         ByteBuffer buf = ByteBuffer.allocate(cursor).order(ByteOrder.LITTLE_ENDIAN);
         // Section 1: manifest (mandatory, first section)
@@ -251,10 +203,6 @@ public final class ScProjectFile {
         }
         // Section 3: program (mandatory)
         buf.put(bytecode);
-        // Section 4: romfs (optional)
-        if (cleanRomfs != null) {
-            buf.put(cleanRomfs);
-        }
         return buf.array();
     }
 
@@ -350,13 +298,6 @@ public final class ScProjectFile {
             throw new IllegalArgumentException("Invalid .sc file: program section contains 0 instructions.");
         }
 
-        SectionEntry romfsEntry = manifest.findSection(SECTION_ROMFS);
-        byte[] romfs = new byte[0];
-        if (romfsEntry != null) {
-            romfs = Arrays.copyOfRange(pkgBytes, romfsEntry.offset(), romfsEntry.offset() + romfsEntry.size());
-            RomFs.decode(romfs);
-        }
-
         SectionEntry metadataEntry = manifest.findSection(SECTION_METADATA);
         if (metadataEntry != null) {
             byte[] metaSlice = Arrays.copyOfRange(pkgBytes, metadataEntry.offset(), metadataEntry.offset() + metadataEntry.size());
@@ -375,8 +316,7 @@ public final class ScProjectFile {
                     scbc,
                     List.copyOf(reqSet),
                     true,
-                    manifest,
-                    romfs
+                    manifest
             );
         }
 
@@ -389,8 +329,7 @@ public final class ScProjectFile {
                 scbc,
                 List.copyOf(derivedReq),
                 false,
-                manifest,
-                romfs
+                manifest
         );
     }
 
@@ -426,8 +365,8 @@ public final class ScProjectFile {
         int flags = Short.toUnsignedInt(buf.getShort());
         int sectionCount = Short.toUnsignedInt(buf.getShort());
         buf.getShort(); // reserved
-        if (sectionCount < 2 || sectionCount > 4) {
-            throw new IllegalArgumentException("Invalid .sc manifest: expected 2 to 4 sections, found " + sectionCount + ".");
+        if (sectionCount < 2 || sectionCount > 3) {
+            throw new IllegalArgumentException("Invalid .sc manifest: expected 2 or 3 sections, found " + sectionCount + ".");
         }
 
         int manifestSize = MANIFEST_HEADER_SIZE + sectionCount * SECTION_ENTRY_SIZE;
@@ -443,7 +382,7 @@ public final class ScProjectFile {
             long offsetLong = Integer.toUnsignedLong(buf.getInt());
             long sizeLong = Integer.toUnsignedLong(buf.getInt());
 
-            if (id != SECTION_MANIFEST && id != SECTION_METADATA && id != SECTION_PROGRAM && id != SECTION_ROMFS) {
+            if (id != SECTION_MANIFEST && id != SECTION_METADATA && id != SECTION_PROGRAM) {
                 throw new IllegalArgumentException("Invalid .sc manifest: unknown section ID 0x" + Integer.toHexString(id).toUpperCase(Locale.ROOT) + ".");
             }
             if (!seenIds.add(id)) {

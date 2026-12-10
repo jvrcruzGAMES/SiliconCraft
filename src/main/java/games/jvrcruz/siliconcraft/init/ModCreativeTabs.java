@@ -19,12 +19,11 @@ public class ModCreativeTabs {
                     .displayItems((parameters, output) -> {
                         // Materials
                         output.accept(ModItems.SILICON_POWDER.get());
-                        output.accept(CreativeHardwareItems.chip());
+                        output.accept(ModItems.CHIP.get());
                         output.accept(ModItems.ARCHITECTURE_WRITEUP.get());
                         output.accept(ModItems.RAM.get());
                         output.accept(ModItems.ROM.get());
                         output.accept(ModItems.STORAGE.get());
-                        output.accept(CreativeHardwareItems.gpu());
                         output.accept(ModItems.SOC.get());
 
                         // Blocks
@@ -36,7 +35,6 @@ public class ModCreativeTabs {
                         output.accept(ModItems.PROJECT_COMPILER_ITEM.get());
                         output.accept(ModItems.CHIP_FORGE_ITEM.get());
                         output.accept(ModItems.MEMORY_FORGE_ITEM.get());
-                        output.accept(ModItems.GPU_ASSEMBLER_ITEM.get());
                         output.accept(ModItems.PROGRAMMER_ITEM.get());
                         output.accept(ModItems.PROJECT_MANAGER_ITEM.get());
                         output.accept(ModItems.SOC_MANUFACTURER_ITEM.get());

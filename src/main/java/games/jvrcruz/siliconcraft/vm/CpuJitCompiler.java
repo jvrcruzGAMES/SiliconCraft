@@ -1299,7 +1299,6 @@ public final class CpuJitCompiler implements Opcodes {
                  BinaryBytecode.OP_IRET,
                  BinaryBytecode.OP_STI,
                  BinaryBytecode.OP_HLT,
-                 BinaryBytecode.OP_GPUSYNC,
                  BinaryBytecode.OP_SLEEP -> true;
             default -> !isInlineOpcode(opcodeId);
         };
@@ -1355,17 +1354,6 @@ public final class CpuJitCompiler implements Opcodes {
                  BinaryBytecode.OP_FBLINE,
                  BinaryBytecode.OP_FBLIT,
                  BinaryBytecode.OP_FBSWAP,
-                 BinaryBytecode.OP_GFXSEL,
-                 BinaryBytecode.OP_GFXSTAT,
-                 BinaryBytecode.OP_GPUCLR,
-                 BinaryBytecode.OP_GPURECT,
-                 BinaryBytecode.OP_GPULINE,
-                 BinaryBytecode.OP_GPUCIRC,
-                 BinaryBytecode.OP_GPUTRI,
-                 BinaryBytecode.OP_GPUVRAM,
-                 BinaryBytecode.OP_GPUBLIT,
-                 BinaryBytecode.OP_GPUSWAP,
-                 BinaryBytecode.OP_GPUSYNC,
                  BinaryBytecode.OP_APUSH,
                  BinaryBytecode.OP_ABUFW,
                  BinaryBytecode.OP_ACLR,
@@ -1919,133 +1907,6 @@ public final class CpuJitCompiler implements Opcodes {
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitFbSwap", "()V", false);
                 mv.visitVarInsn(ILOAD, L_EXECUTED);
                 mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
-            }
-            case BinaryBytecode.OP_GFXSEL -> {
-                if (opCount != 1) {
-                    emitThrowIllegalArg(mv, "GFXSEL requires mode");
-                    return;
-                }
-                emitReadOperand(mv, word, 0, nextPc, ext);
-                mv.visitVarInsn(ISTORE, L_TMP0);
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitVarInsn(ILOAD, L_TMP0);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGfxSel", "(I)Z", false);
-                mv.visitVarInsn(ISTORE, L_FLAGZ);
-                mv.visitInsn(ICONST_0);
-                mv.visitVarInsn(ISTORE, L_FLAGS);
-            }
-            case BinaryBytecode.OP_GFXSTAT -> {
-                if (opCount < 1 || opCount > 2) {
-                    emitThrowIllegalArg(mv, "GFXSTAT requires dest [, query]");
-                    return;
-                }
-                if (opCount == 2) {
-                    emitReadOperand(mv, word, 1, nextPc, ext);
-                    mv.visitVarInsn(ISTORE, L_TMP1);
-                    mv.visitVarInsn(ALOAD, L_CPU);
-                    mv.visitVarInsn(ILOAD, L_TMP1);
-                } else {
-                    mv.visitVarInsn(ALOAD, L_CPU);
-                    mv.visitInsn(ICONST_0);
-                }
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGfxStat", "(I)I", false);
-                mv.visitVarInsn(ISTORE, L_TMP0);
-                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, true, trampolineReturnPcLocal);
-            }
-            case BinaryBytecode.OP_GPUCLR -> {
-                if (opCount != 1) {
-                    emitThrowIllegalArg(mv, "GPUCLR requires color");
-                    return;
-                }
-                emitReadOperand(mv, word, 0, nextPc, ext);
-                mv.visitVarInsn(ISTORE, L_TMP0);
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitVarInsn(ILOAD, L_TMP0);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuClr", "(I)V", false);
-            }
-            case BinaryBytecode.OP_GPURECT -> {
-                if (opCount != 5) {
-                    emitThrowIllegalArg(mv, "GPURECT requires x, y, w, h, color");
-                    return;
-                }
-                emitCall5IntCpu(mv, word, nextPc, ext, "jitGpuRect");
-            }
-            case BinaryBytecode.OP_GPULINE -> {
-                if (opCount != 5) {
-                    emitThrowIllegalArg(mv, "GPULINE requires x1, y1, x2, y2, color");
-                    return;
-                }
-                emitCall5IntCpu(mv, word, nextPc, ext, "jitGpuLine");
-            }
-            case BinaryBytecode.OP_GPUCIRC -> {
-                if (opCount < 4 || opCount > 5) {
-                    emitThrowIllegalArg(mv, "GPUCIRC requires cx, cy, r, color [, filled]");
-                    return;
-                }
-                emitReadOperand(mv, word, 0, nextPc, ext);
-                mv.visitVarInsn(ISTORE, L_TMP0);
-                emitReadOperand(mv, word, 1, nextPc, ext);
-                mv.visitVarInsn(ISTORE, L_TMP1);
-                emitReadOperand(mv, word, 2, nextPc, ext);
-                mv.visitVarInsn(ISTORE, L_TMP2);
-                emitReadOperand(mv, word, 3, nextPc, ext);
-                mv.visitVarInsn(ISTORE, L_TMP3);
-                if (opCount == 5) {
-                    emitReadOperand(mv, word, 4, nextPc, ext);
-                    mv.visitVarInsn(ISTORE, L_TMP4);
-                } else {
-                    mv.visitInsn(ICONST_1);
-                    mv.visitVarInsn(ISTORE, L_TMP4);
-                }
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitVarInsn(ILOAD, L_TMP0);
-                mv.visitVarInsn(ILOAD, L_TMP1);
-                mv.visitVarInsn(ILOAD, L_TMP2);
-                mv.visitVarInsn(ILOAD, L_TMP3);
-                mv.visitVarInsn(ILOAD, L_TMP4);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuCirc", "(IIIII)V", false);
-            }
-            case BinaryBytecode.OP_GPUTRI -> {
-                if (opCount != 1) {
-                    emitThrowIllegalArg(mv, "GPUTRI requires addr");
-                    return;
-                }
-                emitReadOperand(mv, word, 0, nextPc, ext);
-                mv.visitVarInsn(ISTORE, L_TMP0);
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitVarInsn(ILOAD, L_TMP0);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuTri", "(I)V", false);
-            }
-            case BinaryBytecode.OP_GPUVRAM -> {
-                if (opCount != 3) {
-                    emitThrowIllegalArg(mv, "GPUVRAM requires vram_offset, ram_src, count");
-                    return;
-                }
-                emitReadThreeOps(mv, word, 0, 1, 2, nextPc, ext);
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitVarInsn(ILOAD, L_TMP0);
-                mv.visitVarInsn(ILOAD, L_TMP1);
-                mv.visitVarInsn(ILOAD, L_TMP2);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuVram", "(III)V", false);
-            }
-            case BinaryBytecode.OP_GPUBLIT -> {
-                if (opCount != 5) {
-                    emitThrowIllegalArg(mv, "GPUBLIT requires x, y, vram_offset, w, h");
-                    return;
-                }
-                emitCall5IntCpu(mv, word, nextPc, ext, "jitGpuBlit");
-            }
-            case BinaryBytecode.OP_GPUSWAP -> {
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuSwap", "()V", false);
-                mv.visitVarInsn(ILOAD, L_EXECUTED);
-                mv.visitVarInsn(ISTORE, L_NEXT_PERIODIC);
-            }
-            case BinaryBytecode.OP_GPUSYNC -> {
-                emitSyncAll(mv, nextPc);
-                mv.visitVarInsn(ALOAD, L_CPU);
-                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitGpuSync", "()V", false);
-                emitReturnPackedConstPc(mv, nextPc);
             }
             case BinaryBytecode.OP_APUSH -> {
                 if (opCount != 1) {

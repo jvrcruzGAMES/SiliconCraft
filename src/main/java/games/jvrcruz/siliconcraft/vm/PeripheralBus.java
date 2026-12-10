@@ -24,13 +24,25 @@ public final class PeripheralBus {
     public static final int MAX_TEXT_RESULT = 8192;
     private int result;
     private String text = "";
+    private volatile Runnable onSubmitListener;
 
-    public synchronized boolean submit(Operation operation, int side, int method, int arg0, int arg1, String text) {
-        if (status != IDLE) {
-            return false;
+    public void setOnSubmitListener(Runnable listener) {
+        this.onSubmitListener = listener;
+    }
+
+    public boolean submit(Operation operation, int side, int method, int arg0, int arg1, String text) {
+        Runnable listener;
+        synchronized (this) {
+            if (status != IDLE) {
+                return false;
+            }
+            request = new Request(session, operation, side, method, arg0, arg1, text);
+            status = PENDING;
+            listener = onSubmitListener;
         }
-        request = new Request(session, operation, side, method, arg0, arg1, text);
-        status = PENDING;
+        if (listener != null) {
+            listener.run();
+        }
         return true;
     }
 

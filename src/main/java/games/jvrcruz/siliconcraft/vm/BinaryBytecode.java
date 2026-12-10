@@ -17,7 +17,7 @@ public final class BinaryBytecode {
     public static final byte[] MAGIC = {'S', 'C', 'B', 'C'};
     public static final int VERSION = 1;
 
-    // Canonical opcode IDs (0 = unknown, 1..112 = ISA opcodes)
+    // Canonical opcode IDs (0 = unknown, 1..101 = ISA opcodes)
     public static final int OP_UNKNOWN = 0;
     public static final int OP_NOP = 1;
     public static final int OP_MOV = 2;
@@ -120,28 +120,7 @@ public final class BinaryBytecode {
     public static final int OP_PLEN = 99;
     public static final int OP_PRESULTS = 100;
     public static final int OP_INAXIS = 101;
-    public static final int OP_GFXSEL = 102;
-    public static final int OP_GFXSTAT = 103;
-    public static final int OP_GPUCLR = 104;
-    public static final int OP_GPURECT = 105;
-    public static final int OP_GPULINE = 106;
-    public static final int OP_GPUCIRC = 107;
-    public static final int OP_GPUTRI = 108;
-    public static final int OP_GPUVRAM = 109;
-    public static final int OP_GPUBLIT = 110;
-    public static final int OP_GPUSWAP = 111;
-    public static final int OP_GPUSYNC = 112;
-    public static final int OP_RFSCOUNT = 113;
-    public static final int OP_RFSOPEN = 114;
-    public static final int OP_RFSSIZE = 115;
-    public static final int OP_RFSNAME = 116;
-    public static final int OP_RFSREAD = 117;
-    public static final int OP_GSPRITE = 118;
-    public static final int OP_G2D = 119;
-    public static final int OP_G3D = 120;
-    public static final int OP_GMATH = 121;
-    public static final int OP_GFRAME = 122;
-    public static final int MAX_OPCODE_ID = 122;
+    public static final int MAX_OPCODE_ID = 101;
 
     // 64-bit instruction formats
     public static final int FMT_0 = 0; // Inline <=2 ops, <=1 imm32 + aux
@@ -272,27 +251,6 @@ public final class BinaryBytecode {
         register("PLEN", OP_PLEN);
         register("PRESULTS", OP_PRESULTS);
         register("INAXIS", OP_INAXIS);
-        register("GFXSEL", OP_GFXSEL);
-        register("GFXSTAT", OP_GFXSTAT);
-        register("GPUCLR", OP_GPUCLR);
-        register("GPURECT", OP_GPURECT);
-        register("GPULINE", OP_GPULINE);
-        register("GPUCIRC", OP_GPUCIRC);
-        register("GPUTRI", OP_GPUTRI);
-        register("GPUVRAM", OP_GPUVRAM);
-        register("GPUBLIT", OP_GPUBLIT);
-        register("GPUSWAP", OP_GPUSWAP);
-        register("GPUSYNC", OP_GPUSYNC);
-        register("RFSCOUNT", OP_RFSCOUNT);
-        register("RFSOPEN", OP_RFSOPEN);
-        register("RFSSIZE", OP_RFSSIZE);
-        register("RFSNAME", OP_RFSNAME);
-        register("RFSREAD", OP_RFSREAD);
-        register("GSPRITE", OP_GSPRITE);
-        register("G2D", OP_G2D);
-        register("G3D", OP_G3D);
-        register("GMATH", OP_GMATH);
-        register("GFRAME", OP_GFRAME);
 
         // Aliases
         OPCODE_MAP.put("SETTIMER", OP_TIMER);

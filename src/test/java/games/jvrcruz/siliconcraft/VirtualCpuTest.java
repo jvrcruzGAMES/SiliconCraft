@@ -870,6 +870,7 @@ public class VirtualCpuTest {
         cpu.setRegD(444);
         cpu.setFlagZ(true);
         cpu.setFlagS(false);
+        cpu.setCycles(150);
         cpu.setCallStack(List.of(2, 4));
         cpu.setDataStack(List.of(77, 88));
         cpu.setIvt(java.util.Map.of(14, 10));
@@ -886,6 +887,7 @@ public class VirtualCpuTest {
         assertEquals(444, cpu.getRegD());
         assertTrue(cpu.isFlagZ());
         assertFalse(cpu.isFlagS());
+        assertEquals(150, cpu.getCycles());
         assertEquals(List.of(2, 4), List.copyOf(cpu.getCallStack()));
         assertEquals(List.of(77, 88), List.copyOf(cpu.getDataStack()));
         assertEquals(10, cpu.getIvt().get(14));

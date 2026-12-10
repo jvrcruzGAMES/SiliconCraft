@@ -21,7 +21,6 @@ pub struct CodeGenerator {
 
     label_counter: usize,
     string_counter: usize,
-    needs_gpu_tri_scratch: bool,
     string_pool: Vec<(String, String)>,
     string_pool_map: HashMap<String, String>,
 
@@ -56,7 +55,6 @@ impl CodeGenerator {
             errors: Vec::new(),
             label_counter: 0,
             string_counter: 0,
-            needs_gpu_tri_scratch: false,
             string_pool: Vec::new(),
             string_pool_map: HashMap::new(),
             global_vars: BTreeSet::new(),
@@ -171,11 +169,6 @@ impl CodeGenerator {
         self.emit("_tmp_c: DB 0");
         self.emit("_tmp_d: DB 0");
         self.emit("_pcall_val: DB 0");
-        if self.needs_gpu_tri_scratch {
-            for g in 0..10 {
-                self.emit(&format!("_tmp_g{}: DB 0", g));
-            }
-        }
 
         let globals: Vec<String> = self.global_vars.iter().cloned().collect();
         for g in globals {
@@ -297,7 +290,7 @@ impl CodeGenerator {
                 let lib_name = normalize_lib_path(&imp.path);
                 let Some(lib) = get_library(&lib_name) else {
                     self.errors.push(format!(
-                        "Unknown system library: <{}>. Available: <lib/std>, <lib/io>, <lib/math>, <lib/graphics>, <lib/audio>, <lib/input>, <lib/storage>, <lib/time>, <lib/network>, <lib/game>",
+                        "Unknown system library: <{}>. Available: <lib/std>, <lib/io>, <lib/math>, <lib/graphics>, <lib/audio>, <lib/input>, <lib/storage>, <lib/time>",
                         lib_name
                     ));
                     continue;
@@ -1215,64 +1208,12 @@ impl CodeGenerator {
             ));
             return;
         }
-        if symbol.library == "Glass"
-            && matches!(
-                name,
-                "gfx_set_handler"
-                    | "use_auto_gfx"
-                    | "use_cpu"
-                    | "use_gpu"
-                    | "has_gpu"
-                    | "gpu_available"
-                    | "gfx_handler"
-                    | "is_using_gpu"
-                    | "gfx_mode"
-                    | "gpu_vram"
-                    | "gpu_vram_kb"
-                    | "gpu_rect"
-                    | "gpu_line"
-                    | "draw_circle"
-                    | "gpu_circle"
-                    | "fill_circle"
-                    | "gpu_fill_circle"
-                    | "fill_triangle"
-                    | "gpu_triangle"
-                    | "vram_upload"
-                    | "gpu_blit"
-                    | "gpu_swap"
-                    | "gpu_sync"
-            )
-            && args.len() != symbol.arity
-        {
-            self.errors.push(format!(
-                "Line {}:{}: {} expects {} arguments",
-                line, col, name, symbol.arity
-            ));
-            return;
-        }
-
-        if (symbol.library == "Game" || symbol.library == "Compress") && args.len() != symbol.arity {
-            self.errors.push(format!(
-                "Line {}:{}: {} expects {} arguments",
-                line, col, name, symbol.arity
-            ));
-            return;
-        }
 
         if let Some(api) = network_apis().get(name) {
             self.generate_http_helper(name, api.arity, api.callback_arity, args, line, col);
             return;
         }
 
-        if symbol.library == "Compress" {
-            for arg in args { self.generate_expression(arg); self.emit_req("PUSH A", "PUSH"); }
-            for reg in ["D", "C", "B", "A"] { self.emit_req(&format!("POP {}", reg), "POP"); }
-            let algorithm = name.split('_').next().unwrap_or("");
-            let index = ["zstd", "lzma", "gzip", "zlib", "deflate"].iter().position(|v| *v == algorithm).unwrap();
-            let vector = 0x1000 + index * 2 + usize::from(name.ends_with("_decompress"));
-            self.emit_req(&format!("INT {}", vector), "INT");
-            return;
-        }
         match name {
             "print" | "println" => {
                 if let Some(arg) = args.first() {
@@ -1533,79 +1474,6 @@ impl CodeGenerator {
             "fb_rect" | "draw_rect" => self.emit_five_arg_gfx(args, "FBRECT"),
             "fb_line" | "draw_line" => self.emit_five_arg_gfx(args, "FBLINE"),
             "fb_blit" | "blit" => self.emit_five_arg_gfx(args, "FBLIT"),
-            "gfx_set_handler" => {
-                if let Some(a) = args.first() {
-                    self.generate_expression(a);
-                    self.emit_req("GFXSEL A", "GFXSEL");
-                }
-            }
-            "use_auto_gfx" => self.emit_req("GFXSEL 0", "GFXSEL"),
-            "use_cpu" => self.emit_req("GFXSEL 1", "GFXSEL"),
-            "use_gpu" => self.emit_req("GFXSEL 2", "GFXSEL"),
-            "has_gpu" | "gpu_available" => self.emit_req("GFXSTAT A, 0", "GFXSTAT"),
-            "gfx_handler" | "is_using_gpu" => self.emit_req("GFXSTAT A, 1", "GFXSTAT"),
-            "gfx_mode" => self.emit_req("GFXSTAT A, 2", "GFXSTAT"),
-            "gpu_vram" => self.emit_req("GFXSTAT A, 3", "GFXSTAT"),
-            "gpu_vram_kb" => self.emit_req("GFXSTAT A, 4", "GFXSTAT"),
-            "gpu_clear" => {
-                if let Some(a) = args.first() {
-                    self.generate_expression(a);
-                    self.emit_req("GPUCLR A", "GPUCLR");
-                } else {
-                    self.emit_req("GPUCLR 0", "GPUCLR");
-                }
-            }
-            "gpu_rect" => self.emit_five_arg_gfx(args, "GPURECT"),
-            "gpu_line" => self.emit_five_arg_gfx(args, "GPULINE"),
-            "draw_circle" | "gpu_circle" | "fill_circle" | "gpu_fill_circle" => {
-                if args.len() >= 4 {
-                    let filled = if name == "fill_circle" || name == "gpu_fill_circle" {
-                        1
-                    } else {
-                        0
-                    };
-                    for a in &args[..4] {
-                        self.generate_expression(a);
-                        self.emit_req("PUSH A", "PUSH");
-                    }
-                    self.emit_req("POP [_tmp_c]", "POP");
-                    self.emit_req("POP [_tmp_b]", "POP");
-                    self.emit_req("POP [_tmp_a]", "POP");
-                    self.emit_req("POP A", "POP");
-                    self.emit_req(
-                        &format!("GPUCIRC A, [_tmp_a], [_tmp_b], [_tmp_c], {}", filled),
-                        "GPUCIRC",
-                    );
-                }
-            }
-            "fill_triangle" | "gpu_triangle" => {
-                if args.len() >= 7 {
-                    self.needs_gpu_tri_scratch = true;
-                    for a in &args[..7] {
-                        self.generate_expression(a);
-                        self.emit_req("PUSH A", "PUSH");
-                    }
-                    for i in (0..7).rev() {
-                        self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                    }
-                    self.emit_req("GPUTRI _tmp_g0", "GPUTRI");
-                }
-            }
-            "vram_upload" => {
-                if args.len() >= 3 {
-                    for a in &args[..3] {
-                        self.generate_expression(a);
-                        self.emit_req("PUSH A", "PUSH");
-                    }
-                    self.emit_req("POP [_tmp_b]", "POP");
-                    self.emit_req("POP [_tmp_a]", "POP");
-                    self.emit_req("POP A", "POP");
-                    self.emit_req("GPUVRAM A, [_tmp_a], [_tmp_b]", "GPUVRAM");
-                }
-            }
-            "gpu_blit" => self.emit_five_arg_gfx(args, "GPUBLIT"),
-            "gpu_swap" => self.emit_req("GPUSWAP", "GPUSWAP"),
-            "gpu_sync" => self.emit_req("GPUSYNC", "GPUSYNC"),
             "tone" | "play_tone" => {
                 if args.len() >= 2 {
                     self.generate_expression(&args[0]);
@@ -1770,297 +1638,10 @@ impl CodeGenerator {
                 self.emit_req("POP B", "POP");
                 self.emit_req("INAXIS A, B, A", "INAXIS");
             }
-            // <Game>: RomFS assets
-            "romfs_count" => self.emit_req("RFSCOUNT A", "RFSCOUNT"),
-            "romfs_open" => {
-                self.generate_expression(&args[0]);
-                self.emit_req("RFSOPEN A, A", "RFSOPEN");
-            }
-            "romfs_size" => {
-                self.generate_expression(&args[0]);
-                self.emit_req("RFSSIZE A, A", "RFSSIZE");
-            }
-            "romfs_name" => {
-                self.needs_gpu_tri_scratch = true;
-                let id = self.next_label_id();
-                let empty_lbl = format!("_rfs_name_empty_{}", id);
-                let done_lbl = format!("_rfs_name_done_{}", id);
-                self.generate_expression(&args[0]);
-                self.emit_req("MOV [_tmp_g0], A", "MOV");
-                self.emit_req("RFSNAME A, 0, [_tmp_g0], 0", "RFSNAME");
-                self.emit_req("CMP A, 0", "CMP");
-                self.emit_req(&format!("JL {}", empty_lbl), "JL");
-                self.emit_req("INC A", "INC");
-                self.emit_req("MOV [_tmp_g1], A", "MOV");
-                self.emit_req("CALL _alloc", "CALL");
-                self.emit_req("MOV [_tmp_g2], A", "MOV");
-                self.emit_req("RFSNAME B, A, [_tmp_g0], [_tmp_g1]", "RFSNAME");
-                self.emit_req("MOV A, [_tmp_g2]", "MOV");
-                self.emit_req(&format!("JMP {}", done_lbl), "JMP");
-                self.emit_label(&empty_lbl);
-                self.emit_req("MOV A, 1", "MOV");
-                self.emit_req("CALL _alloc", "CALL");
-                self.emit_req("MOV [A], 0", "MOV");
-                self.emit_label(&done_lbl);
-            }
-            "romfs_read_bytes" => {
-                self.needs_gpu_tri_scratch = true;
-                for arg in &args[..4] {
-                    self.generate_expression(arg);
-                    self.emit_req("PUSH A", "PUSH");
-                }
-                for i in (0..4).rev() {
-                    self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                }
-                self.emit_req(
-                    "RFSREAD A, [_tmp_g2], [_tmp_g0], [_tmp_g1], [_tmp_g3]",
-                    "RFSREAD",
-                );
-            }
-            "romfs_read_text" => {
-                self.needs_gpu_tri_scratch = true;
-                let id = self.next_label_id();
-                let empty_lbl = format!("_rfs_txt_empty_{}", id);
-                let len_ok_lbl = format!("_rfs_txt_lenok_{}", id);
-                let nul0_lbl = format!("_rfs_txt_nul0_{}", id);
-                let done_lbl = format!("_rfs_txt_done_{}", id);
-                for arg in &args[..3] {
-                    self.generate_expression(arg);
-                    self.emit_req("PUSH A", "PUSH");
-                }
-                for i in (0..3).rev() {
-                    self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                }
-                self.emit_req("MOV C, [_tmp_g1]", "MOV");
-                self.emit_req("CMP C, 0", "CMP");
-                self.emit_req(&format!("JL {}", empty_lbl), "JL");
-                self.emit_req("MOV B, [_tmp_g2]", "MOV");
-                self.emit_req("CMP B, 0", "CMP");
-                self.emit_req(&format!("JLE {}", empty_lbl), "JLE");
-                self.emit_req("RFSSIZE A, [_tmp_g0]", "RFSSIZE");
-                self.emit_req("CMP A, 0", "CMP");
-                self.emit_req(&format!("JLE {}", empty_lbl), "JLE");
-                self.emit_req("SUB A, [_tmp_g1]", "SUB");
-                self.emit_req("CMP A, 0", "CMP");
-                self.emit_req(&format!("JLE {}", empty_lbl), "JLE");
-                self.emit_req("CMP A, B", "CMP");
-                self.emit_req(&format!("JLE {}", len_ok_lbl), "JLE");
-                self.emit_req("MOV A, B", "MOV");
-                self.emit_label(&len_ok_lbl);
-                self.emit_req("MOV [_tmp_g2], A", "MOV");
-                self.emit_req("INC A", "INC");
-                self.emit_req("CALL _alloc", "CALL");
-                self.emit_req("MOV [_tmp_g3], A", "MOV");
-                self.emit_req(
-                    "RFSREAD B, A, [_tmp_g0], [_tmp_g1], [_tmp_g2]",
-                    "RFSREAD",
-                );
-                self.emit_req("CMP B, 0", "CMP");
-                self.emit_req(&format!("JL {}", nul0_lbl), "JL");
-                self.emit_req("MOV C, [_tmp_g3]", "MOV");
-                self.emit_req("ADD C, B", "ADD");
-                self.emit_req("MOV [C], 0", "MOV");
-                self.emit_req(&format!("JMP {}", done_lbl), "JMP");
-                self.emit_label(&nul0_lbl);
-                self.emit_req("MOV C, [_tmp_g3]", "MOV");
-                self.emit_req("MOV [C], 0", "MOV");
-                self.emit_req(&format!("JMP {}", done_lbl), "JMP");
-                self.emit_label(&empty_lbl);
-                self.emit_req("MOV A, 1", "MOV");
-                self.emit_req("CALL _alloc", "CALL");
-                self.emit_req("MOV [A], 0", "MOV");
-                self.emit_label(&done_lbl);
-            }
-            // <Game>: Sprites & Sprite Sheets
-            "sprite_load" => {
-                self.generate_expression(&args[0]);
-                self.emit_req("RFSOPEN A, A", "RFSOPEN");
-                self.emit_req("GSPRITE A, 0, A", "GSPRITE");
-            }
-            "sprite_load_handle" => self.emit_game_op("GSPRITE", 0, args),
-            "sprite_from_ram" => self.emit_game_op("GSPRITE", 1, args),
-            "sprite_slice" => self.emit_game_op("GSPRITE", 2, args),
-            "sprite_draw" => {
-                self.needs_gpu_tri_scratch = true;
-                for arg in &args[..4] {
-                    self.generate_expression(arg);
-                    self.emit_req("PUSH A", "PUSH");
-                }
-                for i in (0..4).rev() {
-                    self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                }
-                self.emit_req(
-                    "GSPRITE A, 3, [_tmp_g0], [_tmp_g1], [_tmp_g2], [_tmp_g3], 1000, 1000, 0, -1, 0",
-                    "GSPRITE",
-                );
-            }
-            "sprite_draw_ex" => self.emit_game_op("GSPRITE", 3, args),
-            "sprite_width" => self.emit_game_query("GSPRITE", 4, 1, args),
-            "sprite_height" => self.emit_game_query("GSPRITE", 4, 2, args),
-            "sprite_frames" => self.emit_game_query("GSPRITE", 4, 3, args),
-            "sprite_frame_width" => self.emit_game_op("GSPRITE", 7, args),
-            "sprite_frame_height" => self.emit_game_op("GSPRITE", 8, args),
-            "sprite_frame_duration" => self.emit_game_op("GSPRITE", 9, args),
-            "sprite_free" => self.emit_game_op("GSPRITE", 5, args),
-            "sprite_clear" => self.emit_game_op("GSPRITE", 6, args),
-            // <Game>: Kaboom.js 2D Entities, Physics & Camera
-            "k2d_rect" => self.emit_game_op("G2D", 0, args),
-            "k2d_sprite" => self.emit_game_op("G2D", 1, args),
-            "k2d_destroy" => self.emit_game_op("G2D", 2, args),
-            "k2d_pos" => self.emit_game_op("G2D", 3, args),
-            "k2d_vel" => self.emit_game_op("G2D", 4, args),
-            "k2d_body" => self.emit_game_op("G2D", 5, args),
-            "k2d_visual" => self.emit_game_op("G2D", 6, args),
-            "k2d_tag" => self.emit_game_op("G2D", 7, args),
-            "k2d_alive" => self.emit_game_query("G2D", 8, 0, args),
-            "k2d_x" => self.emit_game_query("G2D", 8, 1, args),
-            "k2d_y" => self.emit_game_query("G2D", 8, 2, args),
-            "k2d_vx" => self.emit_game_query("G2D", 8, 3, args),
-            "k2d_vy" => self.emit_game_query("G2D", 8, 4, args),
-            "k2d_grounded" => self.emit_game_query("G2D", 8, 7, args),
-            "k2d_last_hit" => self.emit_game_query("G2D", 8, 8, args),
-            "k2d_count" => self.emit_req("G2D A, 8, 0, 10", "G2D"),
-            "k2d_gravity" => self.emit_game_op("G2D", 9, args),
-            "k2d_step" => self.emit_game_op("G2D", 10, args),
-            "k2d_collides" => self.emit_game_op("G2D", 11, args),
-            "k2d_collides_tag" => self.emit_game_op("G2D", 12, args),
-            "k2d_cam" => self.emit_game_cam2(0, args),
-            "k2d_cam_follow" => self.emit_game_cam2(1, args),
-            "k2d_cam_shake" => self.emit_game_cam2(2, args),
-            "k2d_cam_zoom" => {
-                self.generate_expression(&args[0]);
-                self.emit_req("G2D A, 13, 3, A, 0, 0", "G2D");
-            }
-            "k2d_draw" => self.emit_game_op("G2D", 14, args),
-            "k2d_clear" => self.emit_game_op("G2D", 15, args),
-            "k2d_find_tag" => self.emit_game_op("G2D", 16, args),
-            // <Game>: Three.js 3D Scene, Camera, Lighting & Meshes
-            "g3d_box" => {
-                self.needs_gpu_tri_scratch = true;
-                for arg in &args[..4] {
-                    self.generate_expression(arg);
-                    self.emit_req("PUSH A", "PUSH");
-                }
-                for i in (0..4).rev() {
-                    self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                }
-                self.emit_req(
-                    "G3D A, 0, 0, [_tmp_g0], [_tmp_g1], [_tmp_g2], [_tmp_g3]",
-                    "G3D",
-                );
-            }
-            "g3d_plane" => {
-                self.needs_gpu_tri_scratch = true;
-                for arg in &args[..3] {
-                    self.generate_expression(arg);
-                    self.emit_req("PUSH A", "PUSH");
-                }
-                for i in (0..3).rev() {
-                    self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                }
-                self.emit_req("G3D A, 0, 1, [_tmp_g0], [_tmp_g1], 0, [_tmp_g2]", "G3D");
-            }
-            "g3d_sphere" => {
-                self.needs_gpu_tri_scratch = true;
-                for arg in &args[..4] {
-                    self.generate_expression(arg);
-                    self.emit_req("PUSH A", "PUSH");
-                }
-                for i in (0..4).rev() {
-                    self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                }
-                self.emit_req(
-                    "G3D A, 0, 2, [_tmp_g0], [_tmp_g1], [_tmp_g2], [_tmp_g3]",
-                    "G3D",
-                );
-            }
-            "g3d_load_model" | "g3d_load_obj" => {
-                self.needs_gpu_tri_scratch = true;
-                for arg in &args[..3] {
-                    self.generate_expression(arg);
-                    self.emit_req("PUSH A", "PUSH");
-                }
-                for i in (0..3).rev() {
-                    self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-                }
-                self.emit_req("RFSOPEN A, [_tmp_g0]", "RFSOPEN");
-                self.emit_req("G3D A, 1, A, [_tmp_g1], [_tmp_g2]", "G3D");
-            }
-            "g3d_pos" => self.emit_game_op("G3D", 2, args),
-            "g3d_rot" => self.emit_game_op("G3D", 3, args),
-            "g3d_scale" => self.emit_game_op("G3D", 4, args),
-            "g3d_material" => self.emit_game_op("G3D", 5, args),
-            "g3d_remove" => self.emit_game_op("G3D", 6, args),
-            "g3d_cam_pos" => self.emit_game_op("G3D", 7, args),
-            "g3d_cam_look" => self.emit_game_op("G3D", 8, args),
-            "g3d_cam_proj" => self.emit_game_op("G3D", 9, args),
-            "g3d_ambient" => self.emit_game_op("G3D", 10, args),
-            "g3d_dir_light" => self.emit_game_op("G3D", 11, args),
-            "g3d_render" => self.emit_game_op("G3D", 12, args),
-            "g3d_clear" => self.emit_game_op("G3D", 14, args),
-            // <Game>: Math & Frame Loop / Canvas
-            "game_sin" => self.emit_game_op("GMATH", 0, args),
-            "game_cos" => self.emit_game_op("GMATH", 1, args),
-            "game_atan2" => self.emit_game_op("GMATH", 2, args),
-            "game_dist" => self.emit_game_op("GMATH", 3, args),
-            "game_lerp" => self.emit_game_op("GMATH", 4, args),
-            "game_begin" => self.emit_game_op("GFRAME", 0, args),
-            "game_clear" => self.emit_game_op("GFRAME", 1, args),
-            "game_rect" => self.emit_game_op("GFRAME", 2, args),
-            "game_line" => self.emit_game_op("GFRAME", 3, args),
-            "game_circle" => self.emit_game_op("GFRAME", 4, args),
-            "game_text" => self.emit_game_op("GFRAME", 5, args),
-            "game_flip" => self.emit_game_op("GFRAME", 6, args),
-            "game_fps" => self.emit_game_op("GFRAME", 7, args),
-            "game_dt" => self.emit_game_op("GFRAME", 8, args),
             _ => self
                 .errors
                 .push(format!("Unimplemented library function: {}", name)),
         }
-    }
-
-    fn emit_game_op(&mut self, opcode: &str, sub_op: usize, args: &[Expr]) {
-        if args.is_empty() {
-            self.emit_req(&format!("{} A, {}", opcode, sub_op), opcode);
-            return;
-        }
-        if args.len() == 1 {
-            self.generate_expression(&args[0]);
-            self.emit_req(&format!("{} A, {}, A", opcode, sub_op), opcode);
-            return;
-        }
-        self.needs_gpu_tri_scratch = true;
-        for arg in args {
-            self.generate_expression(arg);
-            self.emit_req("PUSH A", "PUSH");
-        }
-        for i in (0..args.len()).rev() {
-            self.emit_req(&format!("POP [_tmp_g{}]", i), "POP");
-        }
-        let mut line = format!("{} A, {}", opcode, sub_op);
-        for i in 0..args.len() {
-            line.push_str(&format!(", [_tmp_g{}]", i));
-        }
-        self.emit_req(&line, opcode);
-    }
-
-    fn emit_game_query(&mut self, opcode: &str, sub_op: usize, prop: usize, args: &[Expr]) {
-        self.generate_expression(&args[0]);
-        self.emit_req(&format!("{} A, {}, A, {}", opcode, sub_op, prop), opcode);
-    }
-
-    fn emit_game_cam2(&mut self, cam_op: usize, args: &[Expr]) {
-        self.needs_gpu_tri_scratch = true;
-        for arg in &args[..2] {
-            self.generate_expression(arg);
-            self.emit_req("PUSH A", "PUSH");
-        }
-        self.emit_req("POP [_tmp_g1]", "POP");
-        self.emit_req("POP [_tmp_g0]", "POP");
-        self.emit_req(
-            &format!("G2D A, 13, {}, [_tmp_g0], [_tmp_g1], 0", cam_op),
-            "G2D",
-        );
     }
 
     fn emit_five_arg_gfx(&mut self, args: &[Expr], opcode: &str) {
@@ -2412,25 +1993,11 @@ impl CodeGenerator {
         match expr {
             Expr::String { .. } => true,
             Expr::SystemCall { symbol, .. } => {
-                matches!(
-                    symbol.name.as_str(),
-                    "http_text"
-                        | "http_body"
-                        | "peripheral_text"
-                        | "romfs_name"
-                        | "romfs_read_text"
-                )
+                matches!(symbol.name.as_str(), "http_text" | "http_body" | "peripheral_text")
             }
             Expr::Call { callee, .. } => {
                 self.imported_symbols.contains_key(callee)
-                    && matches!(
-                        callee.as_str(),
-                        "http_text"
-                            | "http_body"
-                            | "peripheral_text"
-                            | "romfs_name"
-                            | "romfs_read_text"
-                    )
+                    && matches!(callee.as_str(), "http_text" | "http_body" | "peripheral_text")
             }
             _ => false,
         }

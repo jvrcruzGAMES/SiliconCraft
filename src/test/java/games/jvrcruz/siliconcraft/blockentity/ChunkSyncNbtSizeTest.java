@@ -1,6 +1,5 @@
 package games.jvrcruz.siliconcraft.blockentity;
 
-import games.jvrcruz.siliconcraft.data.GpuData;
 import games.jvrcruz.siliconcraft.data.SocData;
 import io.netty.buffer.Unpooled;
 import net.minecraft.nbt.CompoundTag;
@@ -38,14 +37,12 @@ public class ChunkSyncNbtSizeTest {
         byte[] massiveBios = games.jvrcruz.siliconcraft.vm.BinaryBytecode.encodeScbc(
                 new games.jvrcruz.siliconcraft.vm.BinaryBytecode.ProgramImage(words, null, null, List.of())
         );
-        GpuData gpu = new GpuData(true, "RTX-Custom", 4096 * 1024, 8, List.of("GFILL", "GFLIP"));
         SocData socData = new SocData(
-                List.of("MOV", "ADD", "JMP", "HLT", "GFILL", "GFLIP"),
+                List.of("MOV", "ADD", "JMP", "HLT"),
                 1024 * 1024,
                 massiveBios,
                 true,
-                2048 * 1024,
-                gpu
+                2048 * 1024
         );
 
         // Full disk-persistence SocData keeps all 300k 64-bit instructions (~2.4MB) and exceeds chunk sync cap
@@ -72,7 +69,6 @@ public class ChunkSyncNbtSizeTest {
         CompoundTag updateTag = ComputerBlockEntity.buildUpdateTag(
                 new CompoundTag(),
                 1,
-                2,
                 1,
                 hugeError,
                 socData,
@@ -98,13 +94,11 @@ public class ChunkSyncNbtSizeTest {
         assertNotNull(decodedViaBuf);
         assertEquals(decodedViaIo, decodedViaBuf);
 
-        // Client still receives hardware capabilities, GPU presence, and bounded terminal/error state
+        // Client still receives hardware capabilities and bounded terminal/error state
         SocData syncedSoc = ComputerBlockEntity.deserializeSocTag(decodedViaBuf.getCompound("SocData"));
         assertEquals(0, syncedSoc.bios().length);
         assertEquals(socData.instructions(), syncedSoc.instructions());
         assertEquals(socData.ramCapacity(), syncedSoc.ramCapacity());
-        assertTrue(syncedSoc.hasGpu());
-        assertEquals("RTX-Custom", syncedSoc.gpu().archName());
 
         assertTrue(decodedViaBuf.getString("ErrorMessage").length() <= 1024);
         ListTag termList = decodedViaBuf.getList("TerminalOutput", Tag.TAG_STRING);

@@ -10,23 +10,17 @@ import net.minecraft.resources.ResourceLocation;
 import java.util.Arrays;
 import java.util.Objects;
 
-public record ProgrammerPacket(BlockPos pos, byte[] bytecode, byte[] romfs) implements CustomPacketPayload {
+public record ProgrammerPacket(BlockPos pos, byte[] bytecode) implements CustomPacketPayload {
     public static final CustomPacketPayload.Type<ProgrammerPacket> TYPE =
             new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(Siliconcraft.MODID, "programmer"));
 
-    public ProgrammerPacket(BlockPos pos, byte[] bytecode) {
-        this(pos, bytecode, new byte[0]);
-    }
-
     public ProgrammerPacket {
         bytecode = bytecode == null ? new byte[0] : bytecode;
-        romfs = romfs == null ? new byte[0] : romfs;
     }
 
     public static final StreamCodec<ByteBuf, ProgrammerPacket> STREAM_CODEC = StreamCodec.composite(
             BlockPos.STREAM_CODEC, ProgrammerPacket::pos,
             LargePayloadCodec.BYTE_ARRAY_STREAM_CODEC, ProgrammerPacket::bytecode,
-            LargePayloadCodec.BYTE_ARRAY_STREAM_CODEC, ProgrammerPacket::romfs,
             ProgrammerPacket::new
     );
 
@@ -34,20 +28,17 @@ public record ProgrammerPacket(BlockPos pos, byte[] bytecode, byte[] romfs) impl
     public boolean equals(Object o) {
         if (this == o) return true;
         if (!(o instanceof ProgrammerPacket other)) return false;
-        return Objects.equals(pos, other.pos)
-                && Arrays.equals(bytecode, other.bytecode)
-                && Arrays.equals(romfs, other.romfs);
+        return Objects.equals(pos, other.pos) && Arrays.equals(bytecode, other.bytecode);
     }
 
     @Override
     public int hashCode() {
-        int result = 31 * Objects.hashCode(pos) + Arrays.hashCode(bytecode);
-        return 31 * result + Arrays.hashCode(romfs);
+        return 31 * Objects.hashCode(pos) + Arrays.hashCode(bytecode);
     }
 
     @Override
     public String toString() {
-        return "ProgrammerPacket[pos=" + pos + ", bytes=" + bytecode.length + ", romfsBytes=" + romfs.length + "]";
+        return "ProgrammerPacket[pos=" + pos + ", bytes=" + bytecode.length + "]";
     }
 
     @Override

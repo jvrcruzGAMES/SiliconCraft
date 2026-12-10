@@ -1,7 +1,7 @@
 package games.jvrcruz.siliconcraft.client.screen;
 
-import games.jvrcruz.siliconcraft.client.ClientDisplayCache;
 import games.jvrcruz.siliconcraft.client.audio.ComputerAudioPlayer;
+
 import games.jvrcruz.siliconcraft.client.renderer.ComputerDisplayRenderer;
 import games.jvrcruz.siliconcraft.menu.ComputerMenu;
 import games.jvrcruz.siliconcraft.menu.slot.FilteredSlot;
@@ -26,13 +26,7 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
             "siliconcraft", "textures/gui/computer.png");
     private boolean displayInitialized;
     private int lastCpuState = -1;
-    private int lastGfxHandler = -1;
-    private boolean lastHasGpu = false;
-    private Button gfxButton;
     private final ComputerDisplayRenderer displayRenderer = new ComputerDisplayRenderer();
-    private final int[] cachedPixelScratch = new int[VirtualCpu.FB_WIDTH * VirtualCpu.FB_HEIGHT];
-    private long lastCachedFrameVersion = 0L;
-    private long lastPadPollNanos = 0L;
 
     public ComputerScreen(ComputerMenu menu, Inventory playerInventory, Component title) {
         super(menu, playerInventory, title);
@@ -49,12 +43,8 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
     @Override
     protected void containerTick() {
         super.containerTick();
-        if (menu.getCpuState() != lastCpuState
-                || menu.getGraphicsHandler() != lastGfxHandler
-                || menu.hasGpu() != lastHasGpu) {
+        if (menu.getCpuState() != lastCpuState) {
             lastCpuState = menu.getCpuState();
-            lastGfxHandler = menu.getGraphicsHandler();
-            lastHasGpu = menu.hasGpu();
             rebuildButtons();
         }
         if (menu.getCpuState() == VirtualCpu.State.RUNNING.ordinal()) {
@@ -64,13 +54,6 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
             heldKeyCodes.clear();
             releasePadState();
         }
-    }
-
-    private String gfxButtonLabel() {
-        int handler = menu.getGraphicsHandler();
-        if (handler == VirtualCpu.GraphicsHandler.CPU.ordinal()) return "GFX:CPU";
-        if (handler == VirtualCpu.GraphicsHandler.GPU.ordinal()) return "GFX:GPU";
-        return "GFX:AUTO";
     }
 
     private void rebuildButtons() {
@@ -85,25 +68,19 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
                     PacketDistributor.sendToServer(new ComputerActionPacket(menu.getBlockEntity().getBlockPos(), 0));
                     b.setMessage(Component.literal(!isRunning ? "⏻ OFF" : "⏻ ON"));
                 }
-        ).bounds(this.leftPos + 8, this.topPos + 145, 42, 16).build());
+        ).bounds(this.leftPos + 8, this.topPos + 145, 48, 16).build());
 
         // Reset button
         this.addRenderableWidget(Button.builder(
                 Component.literal("↺ RST"),
                 b -> PacketDistributor.sendToServer(new ComputerActionPacket(menu.getBlockEntity().getBlockPos(), 1))
-        ).bounds(this.leftPos + 52, this.topPos + 145, 34, 16).build());
+        ).bounds(this.leftPos + 58, this.topPos + 145, 36, 16).build());
 
         // Step button
         this.addRenderableWidget(Button.builder(
                 Component.literal("⏯ STEP"),
                 b -> PacketDistributor.sendToServer(new ComputerActionPacket(menu.getBlockEntity().getBlockPos(), 2))
-        ).bounds(this.leftPos + 88, this.topPos + 145, 36, 16).build());
-
-        // Graphics Handler Selector button (AUTO / CPU / GPU)
-        this.gfxButton = this.addRenderableWidget(Button.builder(
-                Component.literal(gfxButtonLabel()),
-                b -> PacketDistributor.sendToServer(new ComputerActionPacket(menu.getBlockEntity().getBlockPos(), 3))
-        ).bounds(this.leftPos + 191, this.topPos + 145, 48, 16).build());
+        ).bounds(this.leftPos + 96, this.topPos + 145, 38, 16).build());
     }
 
     @Override
@@ -118,29 +95,12 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
         int screenBottom = topPos + 142;
 
         // Direct OpenGL Framebuffer rendering (bypassing Minecraft UI engine)
-        int mode = ClientDisplayCache.getDisplayMode(
-                menu.getBlockEntity().getBlockPos(),
-                menu.getBlockEntity().getCpu().getDisplayMode()
-        );
-        if (state != VirtualCpu.State.OFF.ordinal() && mode == 1) {
-            long cacheVer = ClientDisplayCache.copyFrameIfUpdated(
-                    menu.getBlockEntity().getBlockPos(),
-                    lastCachedFrameVersion,
-                    cachedPixelScratch
-            );
-            if (cacheVer > 0) {
-                if (cacheVer != lastCachedFrameVersion || !displayInitialized) {
-                    displayRenderer.updatePixels(cachedPixelScratch);
-                    lastCachedFrameVersion = cacheVer;
-                    displayInitialized = true;
-                }
-            } else {
-                VirtualCpu cpu = menu.getBlockEntity().getCpu();
-                if (!displayInitialized || cpu.isFbDirty()) {
-                    displayRenderer.updatePixels(cpu.getFramebuffer());
-                    cpu.setFbDirty(false);
-                    displayInitialized = true;
-                }
+        if (state != VirtualCpu.State.OFF.ordinal() && menu.getBlockEntity().getCpu().getDisplayMode() == 1) {
+            VirtualCpu cpu = menu.getBlockEntity().getCpu();
+            if (!displayInitialized || cpu.isFbDirty()) {
+                displayRenderer.updatePixels(cpu.getFramebuffer());
+                cpu.setFbDirty(false);
+                displayInitialized = true;
             }
             displayRenderer.renderDirect(guiGraphics.pose().last().pose(), screenLeft, screenTop, screenRight, screenBottom);
         }
@@ -166,18 +126,13 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
     protected void renderLabels(GuiGraphics guiGraphics, int mouseX, int mouseY) {
         int state = menu.getCpuState();
         boolean isOff = (state == VirtualCpu.State.OFF.ordinal());
-        int mode = ClientDisplayCache.getDisplayMode(
-                menu.getBlockEntity().getBlockPos(),
-                menu.getBlockEntity().getCpu().getDisplayMode()
-        );
 
         // Render CRT Terminal Text (only when in text console mode)
         if (isOff) {
             guiGraphics.drawString(this.font, "[PERSONAL COMPUTER POWERED OFF]", 14, 14, 0x447755, false);
             guiGraphics.drawString(this.font, "Press the Power Button below to boot.", 14, 26, 0x336644, false);
-        } else if (mode == 0) {
-            List<String> cachedOutput = ClientDisplayCache.getTerminalLines(menu.getBlockEntity().getBlockPos());
-            List<String> output = cachedOutput != null ? cachedOutput : menu.getBlockEntity().getCpu().getTerminalOutput();
+        } else if (menu.getBlockEntity().getCpu().getDisplayMode() == 0) {
+            List<String> output = menu.getBlockEntity().getCpu().getTerminalOutput();
             int maxLines = 13;
             int start = Math.max(0, output.size() - maxLines);
             int y = 10;
@@ -194,15 +149,15 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
             }
         }
 
-        // Row 1: CPU State (between Step and GFX button)
+        // Row 1: CPU State (next to buttons, clearly separated from status LED)
         String stateStr = switch (state) {
-            case 1 -> "RUN";
-            case 2 -> "PAUSE";
-            case 3 -> "HALT";
-            case 4 -> "ERR";
+            case 1 -> "RUNNING";
+            case 2 -> "PAUSED";
+            case 3 -> "HALTED";
+            case 4 -> "ERROR";
             default -> "OFF";
         };
-        guiGraphics.drawString(this.font, "CPU:" + stateStr, 128, 149, 0xDDDDDD, false);
+        guiGraphics.drawString(this.font, "CPU: " + stateStr, 140, 149, 0xDDDDDD, false);
 
         // Row 2: Runtime RAM & Storage capacities (above inventory, capped to avoid ever touching RAM column)
         int totalRam = menu.getTotalRam();
@@ -223,10 +178,9 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
         }
         guiGraphics.drawString(this.font, statusText, 10, 165, 0x88CCFF, false);
 
-        // Dedicated slot column header labels
+        // Dedicated slot column header labels (at x=188 and x=220, completely free of any text collision)
         guiGraphics.drawString(this.font, "RAM", 186, 165, 0x88CC88, false);
         guiGraphics.drawString(this.font, "Drive", 222, 165, 0x88CCFF, false);
-        guiGraphics.drawString(this.font, "GPU", 225, 223, menu.hasGpu() ? 0x00E676 : 0xFFCC66, false);
     }
 
     private double lastMouseX;
@@ -234,13 +188,6 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        if (menu.getCpuState() == VirtualCpu.State.RUNNING.ordinal()) {
-            long now = System.nanoTime();
-            if (now - lastPadPollNanos >= 8_000_000L) {
-                lastPadPollNanos = now;
-                updateAndSendPadState();
-            }
-        }
         this.lastMouseX = mouseX;
         this.lastMouseY = mouseY;
         clearUnhoveredButtonFocus(mouseX, mouseY);
@@ -251,33 +198,9 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
 
         // Empty slot tooltip
         if (this.hoveredSlot != null && !this.hoveredSlot.hasItem() && this.menu.getCarried().isEmpty()) {
-            if (this.hoveredSlot.getContainerSlot() == games.jvrcruz.siliconcraft.blockentity.ComputerBlockEntity.GPU_SLOT
-                    && this.menu.getBlockEntity().hasSocGpu()) {
-                guiGraphics.renderTooltip(this.font,
-                        Component.literal("Onboard SoC GPU Installed (Max 1 GPU per Computer)"), mouseX, mouseY);
-            } else if (this.hoveredSlot instanceof FilteredSlot fs) {
+            if (this.hoveredSlot instanceof FilteredSlot fs) {
                 guiGraphics.renderTooltip(this.font, fs.getEmptyTooltip(), mouseX, mouseY);
             }
-        }
-
-        // GFX selector tooltip
-        if (gfxButton != null && gfxButton.isMouseOver(mouseX, mouseY)) {
-            String modeName = switch (menu.getGraphicsHandler()) {
-                case 1 -> "CPU (Software Renderer)";
-                case 2 -> "GPU (Hardware Accelerated)";
-                default -> "AUTO (Prefer GPU if installed)";
-            };
-            String activeName = menu.isUsingGpu() ? "VirtualGPU" : "CPU Software Framebuffer";
-            String gpuInfo = menu.hasGpu()
-                    ? (menu.getBlockEntity().hasSocGpu() ? "Onboard SoC GPU" : "Expansion GPU")
-                        + " (" + games.jvrcruz.siliconcraft.data.GpuData.formatVram(menu.getGpuVramKb() * 1024) + " VRAM)"
-                    : "None installed";
-            guiGraphics.renderComponentTooltip(this.font, List.of(
-                    Component.literal("Graphics Handler: " + modeName).withStyle(net.minecraft.ChatFormatting.GOLD),
-                    Component.literal("Active Processor: " + activeName).withStyle(menu.isUsingGpu() ? net.minecraft.ChatFormatting.GREEN : net.minecraft.ChatFormatting.AQUA),
-                    Component.literal("Installed GPU: " + gpuInfo).withStyle(net.minecraft.ChatFormatting.GRAY),
-                    Component.literal("Click to switch graphics processor").withStyle(net.minecraft.ChatFormatting.DARK_GRAY)
-            ), mouseX, mouseY);
         }
     }
 
@@ -294,43 +217,21 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
         }
     }
 
-    private int lastSentMouseCrtX = -1;
-    private int lastSentMouseCrtY = -1;
-
-    private void sendMouseMoveIfInsideCrt(double mouseX, double mouseY) {
-        if (!hasControllerCursor() && menu.getCpuState() == VirtualCpu.State.RUNNING.ordinal()) {
-            double relX = (mouseX - (this.leftPos + 8)) / 240.0;
-            double relY = (mouseY - (this.topPos + 7)) / 135.0;
-            int crtX = (int) Math.floor(relX * VirtualCpu.FB_WIDTH);
-            int crtY = (int) Math.floor(relY * VirtualCpu.FB_HEIGHT);
-            if (crtX >= 0 && crtX < VirtualCpu.FB_WIDTH && crtY >= 0 && crtY < VirtualCpu.FB_HEIGHT) {
-                if (crtX != lastSentMouseCrtX || crtY != lastSentMouseCrtY) {
-                    lastSentMouseCrtX = crtX;
-                    lastSentMouseCrtY = crtY;
-                    PacketDistributor.sendToServer(new ComputerInputPacket(menu.getBlockEntity().getBlockPos(), 1, crtX, crtY, 0));
-                }
-                return;
-            }
-        }
-        lastSentMouseCrtX = -1;
-        lastSentMouseCrtY = -1;
-    }
-
     @Override
     public void mouseMoved(double mouseX, double mouseY) {
         this.lastMouseX = mouseX;
         this.lastMouseY = mouseY;
         super.mouseMoved(mouseX, mouseY);
         clearUnhoveredButtonFocus(mouseX, mouseY);
-        sendMouseMoveIfInsideCrt(mouseX, mouseY);
-    }
-
-    @Override
-    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        this.lastMouseX = mouseX;
-        this.lastMouseY = mouseY;
-        sendMouseMoveIfInsideCrt(mouseX, mouseY);
-        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+        if (!hasControllerCursor() && menu.getCpuState() == VirtualCpu.State.RUNNING.ordinal()) {
+            double relX = (mouseX - (this.leftPos + 8)) / 240.0;
+            double relY = (mouseY - (this.topPos + 7)) / 135.0;
+            int crtX = (int) Math.floor(relX * VirtualCpu.FB_WIDTH);
+            int crtY = (int) Math.floor(relY * VirtualCpu.FB_HEIGHT);
+            if (crtX >= 0 && crtX < VirtualCpu.FB_WIDTH && crtY >= 0 && crtY < VirtualCpu.FB_HEIGHT) {
+                PacketDistributor.sendToServer(new ComputerInputPacket(menu.getBlockEntity().getBlockPos(), 1, crtX, crtY, 0));
+            }
+        }
     }
 
     @Override
@@ -454,8 +355,6 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
     }
 
     private void releasePadState() {
-        lastSentMouseCrtX = -1;
-        lastSentMouseCrtY = -1;
         if (!lastSentPadState.equals(GamepadState.NEUTRAL)) {
             PacketDistributor.sendToServer(new GamepadInputPacket(menu.getBlockEntity().getBlockPos(), GamepadState.NEUTRAL));
             lastSentPadState = GamepadState.NEUTRAL;
@@ -470,7 +369,6 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
         displayRenderer.close();
         if (menu != null && menu.getBlockEntity() != null) {
             ComputerAudioPlayer.stopScreenAudio(menu.getBlockEntity().getBlockPos());
-            ClientDisplayCache.remove(menu.getBlockEntity().getBlockPos());
         }
     }
 }

@@ -48,21 +48,6 @@ public class N2Library {
         registerLib("lib/time", std);
         registerLib("lib/all", std);
 
-        Map<String, SymbolInfo> compress = new LinkedHashMap<>();
-        for (String algorithm : List.of("zstd", "lzma", "gzip", "zlib", "deflate")) {
-            addFunc(compress, algorithm + "_compress", 4, "Compress");
-            addFunc(compress, algorithm + "_decompress", 4, "Compress");
-        }
-        addConst(compress, "COMPRESS_INVALID_ARGUMENT", -1, "Compress");
-        addConst(compress, "COMPRESS_OUTPUT_TOO_SMALL", -2, "Compress");
-        addConst(compress, "COMPRESS_INVALID_DATA", -3, "Compress");
-        addConst(compress, "COMPRESS_CANCELLED", -4, "Compress");
-        addConst(compress, "COMPRESS_BUSY", -5, "Compress");
-        addConst(compress, "COMPRESS_MAX_BYTES", 16 * 1024 * 1024, "Compress");
-        registerLib("Compress", compress);
-        registerLib("compress", compress);
-        registerLib("lib/compress", compress);
-
         // --- 2. <math> (Mathematical functions & Constants) ---
         Map<String, SymbolInfo> math = new LinkedHashMap<>();
         addFunc(math, "abs", 1, "math");
@@ -100,37 +85,6 @@ public class N2Library {
         addFunc(glass, "width", 0, "Glass");
         addFunc(glass, "fb_height", 0, "Glass");
         addFunc(glass, "height", 0, "Glass");
-
-        // Graphics processor selection & GPU telemetry / acceleration
-        addFunc(glass, "gfx_set_handler", 1, "Glass");
-        addFunc(glass, "use_auto_gfx", 0, "Glass");
-        addFunc(glass, "use_cpu", 0, "Glass");
-        addFunc(glass, "use_gpu", 0, "Glass");
-        addFunc(glass, "has_gpu", 0, "Glass");
-        addFunc(glass, "gpu_available", 0, "Glass");
-        addFunc(glass, "gfx_handler", 0, "Glass");
-        addFunc(glass, "is_using_gpu", 0, "Glass");
-        addFunc(glass, "gfx_mode", 0, "Glass");
-        addFunc(glass, "gpu_vram", 0, "Glass");
-        addFunc(glass, "gpu_vram_kb", 0, "Glass");
-
-        addFunc(glass, "gpu_clear", 1, "Glass");
-        addFunc(glass, "gpu_rect", 5, "Glass");
-        addFunc(glass, "gpu_line", 5, "Glass");
-        addFunc(glass, "draw_circle", 4, "Glass");
-        addFunc(glass, "gpu_circle", 4, "Glass");
-        addFunc(glass, "fill_circle", 4, "Glass");
-        addFunc(glass, "gpu_fill_circle", 4, "Glass");
-        addFunc(glass, "fill_triangle", 7, "Glass");
-        addFunc(glass, "gpu_triangle", 7, "Glass");
-        addFunc(glass, "vram_upload", 3, "Glass");
-        addFunc(glass, "gpu_blit", 5, "Glass");
-        addFunc(glass, "gpu_swap", 0, "Glass");
-        addFunc(glass, "gpu_sync", 0, "Glass");
-
-        addConst(glass, "GFX_AUTO", 0, "Glass");
-        addConst(glass, "GFX_CPU", 1, "Glass");
-        addConst(glass, "GFX_GPU", 2, "Glass");
 
         addConst(glass, "COLOR_BLACK", 0xFF000000, "Glass");
         addConst(glass, "COLOR_WHITE", 0xFFFFFFFF, "Glass");
@@ -465,128 +419,6 @@ public class N2Library {
         registerLib("lib/gamecontroller", gameCtrl);
         registerLib("gamepad", gameCtrl);
         registerLib("lib/gamepad", gameCtrl);
-
-        // --- 7. <Game> (Hybrid Kaboom.js 2D + Three.js 3D Engine & RomFS Assets) ---
-        Map<String, SymbolInfo> game = new LinkedHashMap<>();
-        // Constants
-        addConst(game, "GAME_WIDTH", 960, "Game");
-        addConst(game, "GAME_HEIGHT", 540, "Game");
-        addConst(game, "GSPRITE_FLIP_X", 1, "Game");
-        addConst(game, "GSPRITE_FLIP_Y", 2, "Game");
-        addConst(game, "GSPRITE_CENTER", 4, "Game");
-        addConst(game, "K2D_FLIP_X", 1, "Game");
-        addConst(game, "K2D_FLIP_Y", 2, "Game");
-        addConst(game, "K2D_HIDDEN", 4, "Game");
-        addConst(game, "G3D_MESH_BOX", 0, "Game");
-        addConst(game, "G3D_MESH_PLANE", 1, "Game");
-        addConst(game, "G3D_MESH_SPHERE", 2, "Game");
-        addConst(game, "G3D_MAT_UNLIT", 1, "Game");
-        addConst(game, "G3D_MAT_WIREFRAME", 2, "Game");
-        addConst(game, "G3D_MAT_DOUBLE_SIDED", 4, "Game");
-        addConst(game, "G3D_MAT_HIDDEN", 8, "Game");
-        addConst(game, "COLOR_BLACK", 0xFF000000, "Game");
-        addConst(game, "COLOR_WHITE", 0xFFFFFFFF, "Game");
-        addConst(game, "COLOR_RED", 0xFFFF0000, "Game");
-        addConst(game, "COLOR_GREEN", 0xFF00FF00, "Game");
-        addConst(game, "COLOR_BLUE", 0xFF0000FF, "Game");
-        addConst(game, "COLOR_YELLOW", 0xFFFFFF00, "Game");
-        addConst(game, "COLOR_CYAN", 0xFF00FFFF, "Game");
-        addConst(game, "COLOR_MAGENTA", 0xFFFF00FF, "Game");
-        addConst(game, "COLOR_TRANSPARENT", 0x00000000, "Game");
-
-        // RomFS assets
-        addFunc(game, "romfs_count", 0, "Game");
-        addFunc(game, "romfs_open", 1, "Game");
-        addFunc(game, "romfs_size", 1, "Game");
-        addFunc(game, "romfs_name", 1, "Game");
-        addFunc(game, "romfs_read_bytes", 4, "Game");
-        addFunc(game, "romfs_read_text", 3, "Game");
-
-        // Sprites & Sprite Sheets
-        addFunc(game, "sprite_load", 1, "Game");
-        addFunc(game, "sprite_load_handle", 1, "Game");
-        addFunc(game, "sprite_from_ram", 3, "Game");
-        addFunc(game, "sprite_slice", 3, "Game");
-        addFunc(game, "sprite_draw", 4, "Game");
-        addFunc(game, "sprite_draw_ex", 9, "Game");
-        addFunc(game, "sprite_width", 1, "Game");
-        addFunc(game, "sprite_height", 1, "Game");
-        addFunc(game, "sprite_frames", 1, "Game");
-        addFunc(game, "sprite_frame_width", 2, "Game");
-        addFunc(game, "sprite_frame_height", 2, "Game");
-        addFunc(game, "sprite_frame_duration", 2, "Game");
-        addFunc(game, "sprite_free", 1, "Game");
-        addFunc(game, "sprite_clear", 0, "Game");
-
-        // Kaboom.js 2D Entities, Physics & Camera
-        addFunc(game, "k2d_rect", 6, "Game");
-        addFunc(game, "k2d_sprite", 6, "Game");
-        addFunc(game, "k2d_destroy", 1, "Game");
-        addFunc(game, "k2d_pos", 3, "Game");
-        addFunc(game, "k2d_vel", 3, "Game");
-        addFunc(game, "k2d_body", 5, "Game");
-        addFunc(game, "k2d_visual", 6, "Game");
-        addFunc(game, "k2d_tag", 2, "Game");
-        addFunc(game, "k2d_alive", 1, "Game");
-        addFunc(game, "k2d_x", 1, "Game");
-        addFunc(game, "k2d_y", 1, "Game");
-        addFunc(game, "k2d_vx", 1, "Game");
-        addFunc(game, "k2d_vy", 1, "Game");
-        addFunc(game, "k2d_grounded", 1, "Game");
-        addFunc(game, "k2d_last_hit", 1, "Game");
-        addFunc(game, "k2d_count", 0, "Game");
-        addFunc(game, "k2d_gravity", 1, "Game");
-        addFunc(game, "k2d_step", 1, "Game");
-        addFunc(game, "k2d_collides", 2, "Game");
-        addFunc(game, "k2d_collides_tag", 2, "Game");
-        addFunc(game, "k2d_find_tag", 2, "Game");
-        addFunc(game, "k2d_cam", 2, "Game");
-        addFunc(game, "k2d_cam_follow", 2, "Game");
-        addFunc(game, "k2d_cam_shake", 2, "Game");
-        addFunc(game, "k2d_cam_zoom", 1, "Game");
-        addFunc(game, "k2d_draw", 1, "Game");
-        addFunc(game, "k2d_clear", 0, "Game");
-
-        // Three.js 3D Scene, Camera, Lighting & Meshes
-        addFunc(game, "g3d_box", 4, "Game");
-        addFunc(game, "g3d_plane", 3, "Game");
-        addFunc(game, "g3d_sphere", 4, "Game");
-        addFunc(game, "g3d_load_model", 3, "Game");
-        addFunc(game, "g3d_load_obj", 3, "Game"); // Source alias; native SCM3 assets only.
-        addFunc(game, "g3d_pos", 4, "Game");
-        addFunc(game, "g3d_rot", 4, "Game");
-        addFunc(game, "g3d_scale", 4, "Game");
-        addFunc(game, "g3d_material", 3, "Game");
-        addFunc(game, "g3d_remove", 1, "Game");
-        addFunc(game, "g3d_cam_pos", 3, "Game");
-        addFunc(game, "g3d_cam_look", 3, "Game");
-        addFunc(game, "g3d_cam_proj", 3, "Game");
-        addFunc(game, "g3d_ambient", 2, "Game");
-        addFunc(game, "g3d_dir_light", 5, "Game");
-        addFunc(game, "g3d_render", 1, "Game");
-        addFunc(game, "g3d_clear", 0, "Game");
-
-        // Math & Frame Loop / Canvas
-        addFunc(game, "game_sin", 1, "Game");
-        addFunc(game, "game_cos", 1, "Game");
-        addFunc(game, "game_atan2", 2, "Game");
-        addFunc(game, "game_dist", 4, "Game");
-        addFunc(game, "game_lerp", 3, "Game");
-        addFunc(game, "game_begin", 1, "Game");
-        addFunc(game, "game_clear", 1, "Game");
-        addFunc(game, "game_rect", 5, "Game");
-        addFunc(game, "game_line", 5, "Game");
-        addFunc(game, "game_circle", 5, "Game");
-        addFunc(game, "game_text", 5, "Game");
-        addFunc(game, "game_flip", 0, "Game");
-        addFunc(game, "game_fps", 0, "Game");
-        addFunc(game, "game_dt", 0, "Game");
-
-        registerLib("Game", game);
-        registerLib("game", game);
-        registerLib("lib/game", game);
-        registerLib("engine", game);
-        registerLib("lib/engine", game);
 
         // Index all canonical symbols for helpful error suggestions
         for (Map.Entry<String, Map<String, SymbolInfo>> libEntry : LIBRARIES.entrySet()) {

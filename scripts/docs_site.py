@@ -21,16 +21,16 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
 
 
 def read_manifest():
-    return json.loads(MANIFEST.read_text())
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
 
 
 def mod_version():
-    return re.search(r"^mod_version=(.+)$", (ROOT / "gradle.properties").read_text(), re.M)[1].strip()
+    return re.search(r"^mod_version=(.+)$", (ROOT / "gradle.properties").read_text(encoding="utf-8"), re.M)[1].strip()
 
 
 def digest(directory):
     result = hashlib.sha256()
-    for path in sorted(directory.rglob("*")):
+    for path in sorted(directory.rglob("*"), key=lambda item: item.relative_to(directory).as_posix()):
         if path.is_file():
             result.update(path.relative_to(directory).as_posix().encode())
             result.update(b"\0")
@@ -102,9 +102,12 @@ def snapshot(version, source=None):
             relative = source_file.relative_to(source_root)
             if relative in (Path("project.md"), Path("license.md")):
                 continue
-            (staged / relative).write_text(rewrite_links(source_file.read_text(), source_file, relative, source_root))
+            (staged / relative).write_text(
+                rewrite_links(source_file.read_text(encoding="utf-8"), source_file, relative, source_root),
+                encoding="utf-8",
+            )
         index = staged / "README.md"
-        index_text = index.read_text()
+        index_text = index.read_text(encoding="utf-8")
         if "This directory is the working manual." in index_text:
             index_text = index_text.replace(
                 "This directory is the working manual.",
@@ -116,19 +119,19 @@ def snapshot(version, source=None):
                 f"This manual documents SiliconCraft **{version}**.",
                 index_text,
             )
-        index.write_text(index_text)
+        index.write_text(index_text, encoding="utf-8")
         (staged / "project.md").write_text(rewrite_links(
-            (ROOT / "README.md").read_text(), ROOT / "README.md", Path("project.md"), source_root))
-        (staged / "license.md").write_text("# MIT License\n\n```text\n" + (ROOT / "LICENSE").read_text() + "```\n")
+            (ROOT / "README.md").read_text(encoding="utf-8"), ROOT / "README.md", Path("project.md"), source_root), encoding="utf-8")
+        (staged / "license.md").write_text("# MIT License\n\n```text\n" + (ROOT / "LICENSE").read_text(encoding="utf-8") + "```\n", encoding="utf-8")
         (staged / "assets").mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "src/main/resources/siliconcraft.png", staged / "assets/logo.png")
         # hash includes source examples, images, and license, not generated HTML.
-        (Path(temporary) / "navigation.json").write_text(json.dumps(navigation(), indent=2) + "\n")
+        (Path(temporary) / "navigation.json").write_text(json.dumps(navigation(), indent=2) + "\n", encoding="utf-8")
         checksum = digest(Path(temporary))
         Path(temporary).rename(target)
     manifest["versions"].insert(0, {"version": version, "sha256": checksum})
     manifest["latest"] = version
-    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n")
+    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"Created documentation snapshot {version}: {target.relative_to(ROOT)}")
 
 
@@ -211,7 +214,7 @@ def build(output, base_url):
                 shutil.copytree(docs, prepared)
                 # Hosting URLs apply to every release without rewriting preserved snapshots.
                 for document in prepared.rglob("*.md"):
-                    document.write_text(document.read_text().replace(LEGACY_URL, base_url))
+                    document.write_text(document.read_text(encoding="utf-8").replace(LEGACY_URL, base_url), encoding="utf-8")
                 for asset in (DOCS / "assets").iterdir():
                     shutil.copyfile(asset, prepared / "assets" / asset.name)
                 config = {
@@ -223,7 +226,7 @@ def build(output, base_url):
                               "logo": "assets/logo.png", "favicon": "assets/logo.png", "font": False,
                               "palette": [{"scheme": "slate", "primary": "custom", "accent": "teal"}],
                               "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.highlight"]},
-                    "plugins": ["search"], "nav": json.loads((docs.parent / "navigation.json").read_text()),
+                    "plugins": ["search"], "nav": json.loads((docs.parent / "navigation.json").read_text(encoding="utf-8")),
                     "markdown_extensions": ["tables", "fenced_code", {"toc": {"permalink": True}},
                                             "pymdownx.highlight", "pymdownx.superfences"],
                     "hooks": [str(DOCS / "hooks.py")],
@@ -232,7 +235,7 @@ def build(output, base_url):
                     "validation": {"links": {"anchors": "warn", "unrecognized_links": "warn"}},
                 }
                 config_path = Path(work) / "mkdocs.yml"
-                config_path.write_text(json.dumps(config))
+                config_path.write_text(json.dumps(config), encoding="utf-8")
                 subprocess.run([sys.executable, "-m", "mkdocs", "build", "--strict", "--config-file", str(config_path)], check=True)
         latest = manifest["latest"]
         links = "".join(f'<li><a href="{r["version"]}/">Version {r["version"]}{" · latest" if r["latest"] else ""}</a></li>' for r in releases)
@@ -245,7 +248,7 @@ img{{width:96px;image-rendering:pixelated}}h1{{font-size:2.5rem;line-height:1.15
 <h1>SiliconCraft documentation</h1><p>Build your computer. Choose its instructions. Program your world.</p>
 <p>Read the manual for your installed mod version. Each release keeps its own chapters, references, and downloadable source examples.</p>
 <p><a class="start" href="{latest}/">Read version {latest}</a></p><h2>Mod versions</h2><ul>{links}</ul>
-<p><a href="https://github.com/jvrcruzGAMES/SiliconCraft">Source on GitHub</a></p></main></body></html>''')
+<p><a href="https://github.com/jvrcruzGAMES/SiliconCraft">Source on GitHub</a></p></main></body></html>''', encoding="utf-8")
         (stage / ".nojekyll").touch()
         shutil.copyfile(DOCS / "CNAME", stage / "CNAME")
         if output.exists():

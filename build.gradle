@@ -203,11 +203,6 @@ dependencies {
         additionalRuntimeClasspath(library)
     }
 
-    ['com.github.luben:zstd-jni:1.5.7-15', 'org.tukaani:xz:1.10'].each { library ->
-        jarJar(implementation(library))
-        additionalRuntimeClasspath(library)
-    }
-
     compileOnly "maven.modrinth:create:${create_release}"
     createBundle "maven.modrinth:create:${create_release}"
     compileOnly files(createApiDirectory.map { it.file('ponder-api.jar') }).builtBy(extractCreateApi)
@@ -242,9 +237,6 @@ test {
     systemProperty 'file.encoding', 'UTF-8'
     inputs.files(fileTree('docs/versions') {
         include '*/docs/**/*.asm', '*/docs/**/*.s', '*/docs/**/*.n', '*/docs/**/*.n2'
-    })
-    inputs.files(fileTree('engine/game') {
-        include '**/*.sctex', '**/*.scmesh', '**/*.scsht', '**/*.n2', '**/fixtures/*.png', '**/fixtures/*.obj'
     })
 }
 

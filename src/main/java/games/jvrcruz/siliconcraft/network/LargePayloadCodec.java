@@ -107,7 +107,6 @@ public final class LargePayloadCodec {
             PayloadCompression.writeString(out, entry.archName());
             PayloadCompression.writeByteArray(out, entry.bytecode());
             PayloadCompression.writeStringList(out, entry.requiredInstructions());
-            PayloadCompression.writeByteArray(out, entry.romfs());
         }
     }
 
@@ -120,8 +119,7 @@ public final class LargePayloadCodec {
             String archName = PayloadCompression.readString(in, remainingBudget);
             byte[] bytecode = PayloadCompression.readByteArray(in, remainingBudget);
             List<String> req = PayloadCompression.readStringList(in, remainingBudget);
-            byte[] romfs = PayloadCompression.readByteArray(in, remainingBudget);
-            programs.add(new ProgramEntry(id, name, archName, bytecode, req, romfs));
+            programs.add(new ProgramEntry(id, name, archName, bytecode, req));
         }
         return programs;
     }

@@ -15,7 +15,6 @@ public class N2CodeGenerator {
 
     private int labelCounter = 0;
     private int stringCounter = 0;
-    private boolean needsGpuTriScratch = false;
     private final Map<String, String> stringPool = new HashMap<>();
 
     // Scope and symbol resolution
@@ -129,11 +128,6 @@ public class N2CodeGenerator {
         emit("_tmp_c: DB 0");
         emit("_tmp_d: DB 0");
         emit("_pcall_val: DB 0");
-        if (needsGpuTriScratch) {
-            for (int g = 0; g < 10; g++) {
-                emit("_tmp_g" + g + ": DB 0");
-            }
-        }
 
         for (String g : globalVars) {
             emit("g_" + g + ": DB 0");
@@ -219,7 +213,7 @@ public class N2CodeGenerator {
                 String libName = N2Library.normalizeLibPath(imp.path);
                 Map<String, N2Library.SymbolInfo> lib = N2Library.getLibrary(libName);
                 if (lib == null) {
-                    errors.add("Unknown system library: <" + libName + ">. Available: <lib/std>, <lib/io>, <lib/math>, <lib/graphics>, <lib/audio>, <lib/input>, <lib/storage>, <lib/time>, <lib/network>, <lib/game>");
+                    errors.add("Unknown system library: <" + libName + ">. Available: <lib/std>, <lib/io>, <lib/math>, <lib/graphics>, <lib/audio>, <lib/input>, <lib/storage>, <lib/time>");
                     continue;
                 }
 
@@ -999,32 +993,9 @@ public class N2CodeGenerator {
             errors.add("Line " + line + ":" + col + ": " + name + " expects " + symbol.arity() + " arguments");
             return;
         }
-        if (symbol.library().equals("Glass") && switch (name) {
-            case "gfx_set_handler", "use_auto_gfx", "use_cpu", "use_gpu", "has_gpu", "gpu_available",
-                 "gfx_handler", "is_using_gpu", "gfx_mode", "gpu_vram", "gpu_vram_kb",
-                 "gpu_rect", "gpu_line", "draw_circle", "gpu_circle", "fill_circle", "gpu_fill_circle",
-                 "fill_triangle", "gpu_triangle", "vram_upload", "gpu_blit", "gpu_swap", "gpu_sync" -> true;
-            default -> false;
-        } && args.size() != symbol.arity()) {
-            errors.add("Line " + line + ":" + col + ": " + name + " expects " + symbol.arity() + " arguments");
-            return;
-        }
-        if ((symbol.library().equals("Game") || symbol.library().equals("Compress")) && args.size() != symbol.arity()) {
-            errors.add("Line " + line + ":" + col + ": " + name + " expects " + symbol.arity() + " arguments");
-            return;
-        }
         var httpHelper = N2NetworkRuntime.APIS.get(name);
         if (httpHelper != null) {
             generateHttpHelper(name, httpHelper, args, line, col);
-            return;
-        }
-        if (symbol.library().equals("Compress")) {
-            for (var arg : args) { generateExpression(arg); emit("PUSH A", "PUSH"); }
-            emit("POP D", "POP"); emit("POP C", "POP"); emit("POP B", "POP"); emit("POP A", "POP");
-            String algorithm = name.substring(0, name.indexOf('_'));
-            int index = List.of("zstd", "lzma", "gzip", "zlib", "deflate").indexOf(algorithm);
-            int vector = 0x1000 + index * 2 + (name.endsWith("_decompress") ? 1 : 0);
-            emit("INT " + vector, "INT");
             return;
         }
         switch (name) {
@@ -1146,7 +1117,7 @@ public class N2CodeGenerator {
                     generateExpression(args.get(0));
                     String passLbl = "_assert_pass_" + (++labelCounter);
                     emit("CMP A, 0", "CMP");
-                    emit("JNZ " + passLbl, "JNZ");
+                    emit("JNE " + passLbl, "JNE");
                     emit("OUT \"Assertion failed at line " + line + "\", 1", "OUT");
                     emit("HLT", "HLT");
                     emitLabel(passLbl);
@@ -1328,111 +1299,6 @@ public class N2CodeGenerator {
                     emit("FBLIT A, [_tmp_a], [_tmp_b], [_tmp_c], [_tmp_d]", "FBLIT");
                 }
             }
-            case "gfx_set_handler" -> {
-                if (!args.isEmpty()) {
-                    generateExpression(args.get(0));
-                    emit("GFXSEL A", "GFXSEL");
-                }
-            }
-            case "use_auto_gfx" -> emit("GFXSEL 0", "GFXSEL");
-            case "use_cpu" -> emit("GFXSEL 1", "GFXSEL");
-            case "use_gpu" -> emit("GFXSEL 2", "GFXSEL");
-            case "has_gpu", "gpu_available" -> emit("GFXSTAT A, 0", "GFXSTAT");
-            case "gfx_handler", "is_using_gpu" -> emit("GFXSTAT A, 1", "GFXSTAT");
-            case "gfx_mode" -> emit("GFXSTAT A, 2", "GFXSTAT");
-            case "gpu_vram" -> emit("GFXSTAT A, 3", "GFXSTAT");
-            case "gpu_vram_kb" -> emit("GFXSTAT A, 4", "GFXSTAT");
-            case "gpu_clear" -> {
-                if (!args.isEmpty()) {
-                    generateExpression(args.get(0));
-                    emit("GPUCLR A", "GPUCLR");
-                } else {
-                    emit("GPUCLR 0", "GPUCLR");
-                }
-            }
-            case "gpu_rect" -> {
-                if (args.size() >= 5) {
-                    for (int i = 0; i < 5; i++) {
-                        generateExpression(args.get(i));
-                        emit("PUSH A", "PUSH");
-                    }
-                    emit("POP [_tmp_d]", "POP");
-                    emit("POP [_tmp_c]", "POP");
-                    emit("POP [_tmp_b]", "POP");
-                    emit("POP [_tmp_a]", "POP");
-                    emit("POP A", "POP");
-                    emit("GPURECT A, [_tmp_a], [_tmp_b], [_tmp_c], [_tmp_d]", "GPURECT");
-                }
-            }
-            case "gpu_line" -> {
-                if (args.size() >= 5) {
-                    for (int i = 0; i < 5; i++) {
-                        generateExpression(args.get(i));
-                        emit("PUSH A", "PUSH");
-                    }
-                    emit("POP [_tmp_d]", "POP");
-                    emit("POP [_tmp_c]", "POP");
-                    emit("POP [_tmp_b]", "POP");
-                    emit("POP [_tmp_a]", "POP");
-                    emit("POP A", "POP");
-                    emit("GPULINE A, [_tmp_a], [_tmp_b], [_tmp_c], [_tmp_d]", "GPULINE");
-                }
-            }
-            case "draw_circle", "gpu_circle", "fill_circle", "gpu_fill_circle" -> {
-                if (args.size() >= 4) {
-                    int filled = (name.equals("fill_circle") || name.equals("gpu_fill_circle")) ? 1 : 0;
-                    for (int i = 0; i < 4; i++) {
-                        generateExpression(args.get(i));
-                        emit("PUSH A", "PUSH");
-                    }
-                    emit("POP [_tmp_c]", "POP");
-                    emit("POP [_tmp_b]", "POP");
-                    emit("POP [_tmp_a]", "POP");
-                    emit("POP A", "POP");
-                    emit("GPUCIRC A, [_tmp_a], [_tmp_b], [_tmp_c], " + filled, "GPUCIRC");
-                }
-            }
-            case "fill_triangle", "gpu_triangle" -> {
-                if (args.size() >= 7) {
-                    needsGpuTriScratch = true;
-                    for (int i = 0; i < 7; i++) {
-                        generateExpression(args.get(i));
-                        emit("PUSH A", "PUSH");
-                    }
-                    for (int i = 6; i >= 0; i--) {
-                        emit("POP [_tmp_g" + i + "]", "POP");
-                    }
-                    emit("GPUTRI _tmp_g0", "GPUTRI");
-                }
-            }
-            case "vram_upload" -> {
-                if (args.size() >= 3) {
-                    for (int i = 0; i < 3; i++) {
-                        generateExpression(args.get(i));
-                        emit("PUSH A", "PUSH");
-                    }
-                    emit("POP [_tmp_b]", "POP");
-                    emit("POP [_tmp_a]", "POP");
-                    emit("POP A", "POP");
-                    emit("GPUVRAM A, [_tmp_a], [_tmp_b]", "GPUVRAM");
-                }
-            }
-            case "gpu_blit" -> {
-                if (args.size() >= 5) {
-                    for (int i = 0; i < 5; i++) {
-                        generateExpression(args.get(i));
-                        emit("PUSH A", "PUSH");
-                    }
-                    emit("POP [_tmp_d]", "POP");
-                    emit("POP [_tmp_c]", "POP");
-                    emit("POP [_tmp_b]", "POP");
-                    emit("POP [_tmp_a]", "POP");
-                    emit("POP A", "POP");
-                    emit("GPUBLIT A, [_tmp_a], [_tmp_b], [_tmp_c], [_tmp_d]", "GPUBLIT");
-                }
-            }
-            case "gpu_swap" -> emit("GPUSWAP", "GPUSWAP");
-            case "gpu_sync" -> emit("GPUSYNC", "GPUSYNC");
             case "tone", "play_tone" -> {
                 if (args.size() >= 2) {
                     generateExpression(args.get(0));
@@ -1569,278 +1435,8 @@ public class N2CodeGenerator {
                 emit("POP B", "POP");
                 emit("INAXIS A, B, A", "INAXIS");
             }
-            // <Game>: RomFS assets
-            case "romfs_count" -> emit("RFSCOUNT A", "RFSCOUNT");
-            case "romfs_open" -> {
-                generateExpression(args.get(0));
-                emit("RFSOPEN A, A", "RFSOPEN");
-            }
-            case "romfs_size" -> {
-                generateExpression(args.get(0));
-                emit("RFSSIZE A, A", "RFSSIZE");
-            }
-            case "romfs_name" -> {
-                needsGpuTriScratch = true;
-                int id = ++labelCounter;
-                String emptyLbl = "_rfs_name_empty_" + id;
-                String doneLbl = "_rfs_name_done_" + id;
-                generateExpression(args.get(0));
-                emit("MOV [_tmp_g0], A", "MOV");
-                emit("RFSNAME A, 0, [_tmp_g0], 0", "RFSNAME");
-                emit("CMP A, 0", "CMP");
-                emit("JL " + emptyLbl, "JL");
-                emit("INC A", "INC");
-                emit("MOV [_tmp_g1], A", "MOV");
-                emit("CALL _alloc", "CALL");
-                emit("MOV [_tmp_g2], A", "MOV");
-                emit("RFSNAME B, A, [_tmp_g0], [_tmp_g1]", "RFSNAME");
-                emit("MOV A, [_tmp_g2]", "MOV");
-                emit("JMP " + doneLbl, "JMP");
-                emitLabel(emptyLbl);
-                emit("MOV A, 1", "MOV");
-                emit("CALL _alloc", "CALL");
-                emit("MOV [A], 0", "MOV");
-                emitLabel(doneLbl);
-            }
-            case "romfs_read_bytes" -> {
-                needsGpuTriScratch = true;
-                for (int i = 0; i < 4; i++) {
-                    generateExpression(args.get(i));
-                    emit("PUSH A", "PUSH");
-                }
-                for (int i = 3; i >= 0; i--) {
-                    emit("POP [_tmp_g" + i + "]", "POP");
-                }
-                emit("RFSREAD A, [_tmp_g2], [_tmp_g0], [_tmp_g1], [_tmp_g3]", "RFSREAD");
-            }
-            case "romfs_read_text" -> {
-                needsGpuTriScratch = true;
-                int id = ++labelCounter;
-                String emptyLbl = "_rfs_txt_empty_" + id;
-                String lenOkLbl = "_rfs_txt_lenok_" + id;
-                String nul0Lbl = "_rfs_txt_nul0_" + id;
-                String doneLbl = "_rfs_txt_done_" + id;
-                for (int i = 0; i < 3; i++) {
-                    generateExpression(args.get(i));
-                    emit("PUSH A", "PUSH");
-                }
-                for (int i = 2; i >= 0; i--) {
-                    emit("POP [_tmp_g" + i + "]", "POP");
-                }
-                emit("MOV C, [_tmp_g1]", "MOV");
-                emit("CMP C, 0", "CMP");
-                emit("JL " + emptyLbl, "JL");
-                emit("MOV B, [_tmp_g2]", "MOV");
-                emit("CMP B, 0", "CMP");
-                emit("JLE " + emptyLbl, "JLE");
-                emit("RFSSIZE A, [_tmp_g0]", "RFSSIZE");
-                emit("CMP A, 0", "CMP");
-                emit("JLE " + emptyLbl, "JLE");
-                emit("SUB A, [_tmp_g1]", "SUB");
-                emit("CMP A, 0", "CMP");
-                emit("JLE " + emptyLbl, "JLE");
-                emit("CMP A, B", "CMP");
-                emit("JLE " + lenOkLbl, "JLE");
-                emit("MOV A, B", "MOV");
-                emitLabel(lenOkLbl);
-                emit("MOV [_tmp_g2], A", "MOV");
-                emit("INC A", "INC");
-                emit("CALL _alloc", "CALL");
-                emit("MOV [_tmp_g3], A", "MOV");
-                emit("RFSREAD B, A, [_tmp_g0], [_tmp_g1], [_tmp_g2]", "RFSREAD");
-                emit("CMP B, 0", "CMP");
-                emit("JL " + nul0Lbl, "JL");
-                emit("MOV C, [_tmp_g3]", "MOV");
-                emit("ADD C, B", "ADD");
-                emit("MOV [C], 0", "MOV");
-                emit("JMP " + doneLbl, "JMP");
-                emitLabel(nul0Lbl);
-                emit("MOV C, [_tmp_g3]", "MOV");
-                emit("MOV [C], 0", "MOV");
-                emit("JMP " + doneLbl, "JMP");
-                emitLabel(emptyLbl);
-                emit("MOV A, 1", "MOV");
-                emit("CALL _alloc", "CALL");
-                emit("MOV [A], 0", "MOV");
-                emitLabel(doneLbl);
-            }
-            // <Game>: Sprites & Sprite Sheets
-            case "sprite_load" -> {
-                generateExpression(args.get(0));
-                emit("RFSOPEN A, A", "RFSOPEN");
-                emit("GSPRITE A, 0, A", "GSPRITE");
-            }
-            case "sprite_load_handle" -> emitGameOp("GSPRITE", 0, args);
-            case "sprite_from_ram" -> emitGameOp("GSPRITE", 1, args);
-            case "sprite_slice" -> emitGameOp("GSPRITE", 2, args);
-            case "sprite_draw" -> {
-                needsGpuTriScratch = true;
-                for (int i = 0; i < 4; i++) {
-                    generateExpression(args.get(i));
-                    emit("PUSH A", "PUSH");
-                }
-                for (int i = 3; i >= 0; i--) {
-                    emit("POP [_tmp_g" + i + "]", "POP");
-                }
-                emit("GSPRITE A, 3, [_tmp_g0], [_tmp_g1], [_tmp_g2], [_tmp_g3], 1000, 1000, 0, -1, 0", "GSPRITE");
-            }
-            case "sprite_draw_ex" -> emitGameOp("GSPRITE", 3, args);
-            case "sprite_width" -> emitGameQuery("GSPRITE", 4, 1, args);
-            case "sprite_height" -> emitGameQuery("GSPRITE", 4, 2, args);
-            case "sprite_frames" -> emitGameQuery("GSPRITE", 4, 3, args);
-            case "sprite_frame_width" -> emitGameOp("GSPRITE", 7, args);
-            case "sprite_frame_height" -> emitGameOp("GSPRITE", 8, args);
-            case "sprite_frame_duration" -> emitGameOp("GSPRITE", 9, args);
-            case "sprite_free" -> emitGameOp("GSPRITE", 5, args);
-            case "sprite_clear" -> emitGameOp("GSPRITE", 6, args);
-            // <Game>: Kaboom.js 2D Entities, Physics & Camera
-            case "k2d_rect" -> emitGameOp("G2D", 0, args);
-            case "k2d_sprite" -> emitGameOp("G2D", 1, args);
-            case "k2d_destroy" -> emitGameOp("G2D", 2, args);
-            case "k2d_pos" -> emitGameOp("G2D", 3, args);
-            case "k2d_vel" -> emitGameOp("G2D", 4, args);
-            case "k2d_body" -> emitGameOp("G2D", 5, args);
-            case "k2d_visual" -> emitGameOp("G2D", 6, args);
-            case "k2d_tag" -> emitGameOp("G2D", 7, args);
-            case "k2d_alive" -> emitGameQuery("G2D", 8, 0, args);
-            case "k2d_x" -> emitGameQuery("G2D", 8, 1, args);
-            case "k2d_y" -> emitGameQuery("G2D", 8, 2, args);
-            case "k2d_vx" -> emitGameQuery("G2D", 8, 3, args);
-            case "k2d_vy" -> emitGameQuery("G2D", 8, 4, args);
-            case "k2d_grounded" -> emitGameQuery("G2D", 8, 7, args);
-            case "k2d_last_hit" -> emitGameQuery("G2D", 8, 8, args);
-            case "k2d_count" -> emit("G2D A, 8, 0, 10", "G2D");
-            case "k2d_gravity" -> emitGameOp("G2D", 9, args);
-            case "k2d_step" -> emitGameOp("G2D", 10, args);
-            case "k2d_collides" -> emitGameOp("G2D", 11, args);
-            case "k2d_collides_tag" -> emitGameOp("G2D", 12, args);
-            case "k2d_cam" -> emitGameCam2(0, args);
-            case "k2d_cam_follow" -> emitGameCam2(1, args);
-            case "k2d_cam_shake" -> emitGameCam2(2, args);
-            case "k2d_cam_zoom" -> {
-                generateExpression(args.get(0));
-                emit("G2D A, 13, 3, A, 0, 0", "G2D");
-            }
-            case "k2d_draw" -> emitGameOp("G2D", 14, args);
-            case "k2d_clear" -> emitGameOp("G2D", 15, args);
-            case "k2d_find_tag" -> emitGameOp("G2D", 16, args);
-            // <Game>: Three.js 3D Scene, Camera, Lighting & Meshes
-            case "g3d_box" -> {
-                needsGpuTriScratch = true;
-                for (int i = 0; i < 4; i++) {
-                    generateExpression(args.get(i));
-                    emit("PUSH A", "PUSH");
-                }
-                for (int i = 3; i >= 0; i--) {
-                    emit("POP [_tmp_g" + i + "]", "POP");
-                }
-                emit("G3D A, 0, 0, [_tmp_g0], [_tmp_g1], [_tmp_g2], [_tmp_g3]", "G3D");
-            }
-            case "g3d_plane" -> {
-                needsGpuTriScratch = true;
-                for (int i = 0; i < 3; i++) {
-                    generateExpression(args.get(i));
-                    emit("PUSH A", "PUSH");
-                }
-                for (int i = 2; i >= 0; i--) {
-                    emit("POP [_tmp_g" + i + "]", "POP");
-                }
-                emit("G3D A, 0, 1, [_tmp_g0], [_tmp_g1], 0, [_tmp_g2]", "G3D");
-            }
-            case "g3d_sphere" -> {
-                needsGpuTriScratch = true;
-                for (int i = 0; i < 4; i++) {
-                    generateExpression(args.get(i));
-                    emit("PUSH A", "PUSH");
-                }
-                for (int i = 3; i >= 0; i--) {
-                    emit("POP [_tmp_g" + i + "]", "POP");
-                }
-                emit("G3D A, 0, 2, [_tmp_g0], [_tmp_g1], [_tmp_g2], [_tmp_g3]", "G3D");
-            }
-            case "g3d_load_model", "g3d_load_obj" -> {
-                needsGpuTriScratch = true;
-                for (int i = 0; i < 3; i++) {
-                    generateExpression(args.get(i));
-                    emit("PUSH A", "PUSH");
-                }
-                for (int i = 2; i >= 0; i--) {
-                    emit("POP [_tmp_g" + i + "]", "POP");
-                }
-                emit("RFSOPEN A, [_tmp_g0]", "RFSOPEN");
-                emit("G3D A, 1, A, [_tmp_g1], [_tmp_g2]", "G3D");
-            }
-            case "g3d_pos" -> emitGameOp("G3D", 2, args);
-            case "g3d_rot" -> emitGameOp("G3D", 3, args);
-            case "g3d_scale" -> emitGameOp("G3D", 4, args);
-            case "g3d_material" -> emitGameOp("G3D", 5, args);
-            case "g3d_remove" -> emitGameOp("G3D", 6, args);
-            case "g3d_cam_pos" -> emitGameOp("G3D", 7, args);
-            case "g3d_cam_look" -> emitGameOp("G3D", 8, args);
-            case "g3d_cam_proj" -> emitGameOp("G3D", 9, args);
-            case "g3d_ambient" -> emitGameOp("G3D", 10, args);
-            case "g3d_dir_light" -> emitGameOp("G3D", 11, args);
-            case "g3d_render" -> emitGameOp("G3D", 12, args);
-            case "g3d_clear" -> emitGameOp("G3D", 14, args);
-            // <Game>: Math & Frame Loop / Canvas
-            case "game_sin" -> emitGameOp("GMATH", 0, args);
-            case "game_cos" -> emitGameOp("GMATH", 1, args);
-            case "game_atan2" -> emitGameOp("GMATH", 2, args);
-            case "game_dist" -> emitGameOp("GMATH", 3, args);
-            case "game_lerp" -> emitGameOp("GMATH", 4, args);
-            case "game_begin" -> emitGameOp("GFRAME", 0, args);
-            case "game_clear" -> emitGameOp("GFRAME", 1, args);
-            case "game_rect" -> emitGameOp("GFRAME", 2, args);
-            case "game_line" -> emitGameOp("GFRAME", 3, args);
-            case "game_circle" -> emitGameOp("GFRAME", 4, args);
-            case "game_text" -> emitGameOp("GFRAME", 5, args);
-            case "game_flip" -> emitGameOp("GFRAME", 6, args);
-            case "game_fps" -> emitGameOp("GFRAME", 7, args);
-            case "game_dt" -> emitGameOp("GFRAME", 8, args);
             default -> errors.add("Unimplemented library function: " + name);
         }
-    }
-
-    private void emitGameOp(String opcode, int subOp, List<N2AST.ExprNode> args) {
-        if (args.isEmpty()) {
-            emit(opcode + " A, " + subOp, opcode);
-            return;
-        }
-        if (args.size() == 1) {
-            generateExpression(args.get(0));
-            emit(opcode + " A, " + subOp + ", A", opcode);
-            return;
-        }
-        needsGpuTriScratch = true;
-        for (N2AST.ExprNode arg : args) {
-            generateExpression(arg);
-            emit("PUSH A", "PUSH");
-        }
-        for (int i = args.size() - 1; i >= 0; i--) {
-            emit("POP [_tmp_g" + i + "]", "POP");
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append(opcode).append(" A, ").append(subOp);
-        for (int i = 0; i < args.size(); i++) {
-            sb.append(", [_tmp_g").append(i).append(']');
-        }
-        emit(sb.toString(), opcode);
-    }
-
-    private void emitGameQuery(String opcode, int subOp, int prop, List<N2AST.ExprNode> args) {
-        generateExpression(args.get(0));
-        emit(opcode + " A, " + subOp + ", A, " + prop, opcode);
-    }
-
-    private void emitGameCam2(int camOp, List<N2AST.ExprNode> args) {
-        needsGpuTriScratch = true;
-        for (int i = 0; i < 2; i++) {
-            generateExpression(args.get(i));
-            emit("PUSH A", "PUSH");
-        }
-        emit("POP [_tmp_g1]", "POP");
-        emit("POP [_tmp_g0]", "POP");
-        emit("G2D A, 13, " + camOp + ", [_tmp_g0], [_tmp_g1], 0", "G2D");
     }
 
     private void generateNetworkInstruction(String name, int arity, List<N2AST.ExprNode> args, int line, int col) {
@@ -2152,10 +1748,8 @@ public class N2CodeGenerator {
 
     private boolean isTextExpression(N2AST.ExprNode expression) {
         return expression instanceof N2AST.StringNode || expression instanceof N2AST.CallNode call
-                && (call instanceof N2AST.SystemCallNode || importedSymbols.containsKey(call.callee))
-                && (call.callee.equals("http_text") || call.callee.equals("http_body")
-                || call.callee.equals("peripheral_text")
-                || call.callee.equals("romfs_name") || call.callee.equals("romfs_read_text"));
+                && (call instanceof N2AST.SystemCallNode || importedSymbols.containsKey(call.callee)) && (call.callee.equals("http_text") || call.callee.equals("http_body")
+                || call.callee.equals("peripheral_text"));
     }
 
     private boolean isStringValued(N2AST.ExprNode arg) {

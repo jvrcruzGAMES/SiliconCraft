@@ -24,9 +24,6 @@ public class ChipItem extends Item {
             String archName = (data.archName() != null && !data.archName().isEmpty()) ? data.archName() : "Custom-Arch";
             tooltip.add(Component.literal("Architecture: " + archName).withStyle(ChatFormatting.YELLOW));
             tooltip.add(Component.literal("Instructions: " + data.instructions().size()).withStyle(ChatFormatting.GOLD));
-            if (data.hasAllInstructions()) {
-                tooltip.add(Component.translatable("tooltip.siliconcraft.hardware.all_opcodes").withStyle(ChatFormatting.LIGHT_PURPLE));
-            }
         }
         super.appendHoverText(stack, context, tooltip, flag);
     }

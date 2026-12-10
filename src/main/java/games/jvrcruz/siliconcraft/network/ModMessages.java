@@ -14,19 +14,16 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
-import net.neoforged.neoforge.network.registration.HandlerThread;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 public class ModMessages {
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar(Siliconcraft.MODID).versioned("1.6.0");
-        PayloadRegistrar networkRegistrar = registrar.executesOn(HandlerThread.NETWORK);
+        PayloadRegistrar registrar = event.registrar(Siliconcraft.MODID).versioned("1.2.0");
         CreatePeripherals.registerPayloads(registrar);
 
         registrar.playToServer(ChipForgePacket.TYPE, ChipForgePacket.STREAM_CODEC, ModMessages::handleChipForge);
         registrar.playToServer(ArchitectureWriterPacket.TYPE, ArchitectureWriterPacket.STREAM_CODEC, ModMessages::handleArchitectureWriter);
         registrar.playToServer(MemoryForgePacket.TYPE, MemoryForgePacket.STREAM_CODEC, ModMessages::handleMemoryForge);
-        registrar.playToServer(GpuAssemblerPacket.TYPE, GpuAssemblerPacket.STREAM_CODEC, ModMessages::handleGpuAssembler);
         registrar.playToServer(ProgrammerPacket.TYPE, ProgrammerPacket.STREAM_CODEC, ModMessages::handleProgrammer);
         registrar.playToServer(SocManufacturerPacket.TYPE, SocManufacturerPacket.STREAM_CODEC, ModMessages::handleSocManufacturer);
         registrar.playToServer(ComputerActionPacket.TYPE, ComputerActionPacket.STREAM_CODEC, ModMessages::handleComputerAction);
@@ -40,16 +37,12 @@ public class ModMessages {
         registrar.playToServer(DeleteProgramPacket.TYPE, DeleteProgramPacket.STREAM_CODEC, ModMessages::handleDeleteProgram);
         registrar.playToServer(RequestProgramsPacket.TYPE, RequestProgramsPacket.STREAM_CODEC, ModMessages::handleRequestPrograms);
         registrar.playToClient(SyncProgramsPacket.TYPE, SyncProgramsPacket.STREAM_CODEC, ModMessages::handleSyncPrograms);
-        networkRegistrar.playToClient(SyncTerminalPacket.TYPE, SyncTerminalPacket.STREAM_CODEC,
-                (pkt, ctx) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handleSyncTerminal(pkt, ctx));
-        networkRegistrar.playToClient(DisplayFramePacket.TYPE, DisplayFramePacket.STREAM_CODEC,
-                (pkt, ctx) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handleDisplayFrame(pkt, ctx));
-        networkRegistrar.playToClient(PlayAudioPacket.TYPE, PlayAudioPacket.STREAM_CODEC,
-                (pkt, ctx) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handlePlayAudio(pkt, ctx));
+        registrar.playToClient(SyncTerminalPacket.TYPE, SyncTerminalPacket.STREAM_CODEC, ModMessages::handleSyncTerminal);
+        registrar.playToClient(SyncFramebufferPacket.TYPE, SyncFramebufferPacket.STREAM_CODEC, (pkt, ctx) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handleSyncFramebuffer(pkt, ctx));
+        registrar.playToClient(PlayAudioPacket.TYPE, PlayAudioPacket.STREAM_CODEC, (pkt, ctx) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handlePlayAudio(pkt, ctx));
         registrar.playToClient(PeripheralNoticePacket.TYPE, PeripheralNoticePacket.STREAM_CODEC,
                 (packet, context) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handlePeripheralNotice(packet, context));
-        networkRegistrar.playToClient(StopAudioPacket.TYPE, StopAudioPacket.STREAM_CODEC,
-                (pkt, ctx) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handleStopAudio(pkt, ctx));
+        registrar.playToClient(StopAudioPacket.TYPE, StopAudioPacket.STREAM_CODEC, (pkt, ctx) -> games.jvrcruz.siliconcraft.client.ClientPayloadHandler.handleStopAudio(pkt, ctx));
     }
 
     private static void handleArchitectureWriter(ArchitectureWriterPacket packet, IPayloadContext context) {
@@ -58,7 +51,7 @@ public class ModMessages {
             if (player != null && player.level().isLoaded(packet.pos())) {
                 BlockEntity be = player.level().getBlockEntity(packet.pos());
                 if (be instanceof ArchitectureWriterBlockEntity writerBe) {
-                    writerBe.writeArchitecture(packet.archName(), packet.instructions(), packet.gpu());
+                    writerBe.writeArchitecture(packet.archName(), packet.instructions());
                 }
             }
         });
@@ -187,27 +180,13 @@ public class ModMessages {
         });
     }
 
-    private static void handleGpuAssembler(GpuAssemblerPacket packet, IPayloadContext context) {
-        context.enqueueWork(() -> {
-            Player player = context.player();
-            if (player != null && player.level().isLoaded(packet.pos())) {
-                BlockEntity be = player.level().getBlockEntity(packet.pos());
-                if (be instanceof GpuAssemblerBlockEntity gpuBe) {
-                    if (packet.startAssemble()) {
-                        gpuBe.startAssembling();
-                    }
-                }
-            }
-        });
-    }
-
     private static void handleProgrammer(ProgrammerPacket packet, IPayloadContext context) {
         context.enqueueWork(() -> {
             Player player = context.player();
             if (player != null && player.level().isLoaded(packet.pos())) {
                 BlockEntity be = player.level().getBlockEntity(packet.pos());
                 if (be instanceof ProgrammerBlockEntity progBe) {
-                    progBe.burnProgram(packet.bytecode(), packet.romfs());
+                    progBe.burnProgram(packet.bytecode());
                 }
             }
         });
@@ -237,8 +216,6 @@ public class ModMessages {
                         compBe.resetCpu();
                     } else if (packet.action() == 2) {
                         compBe.stepCpu();
-                    } else if (packet.action() == 3) {
-                        compBe.cycleGraphicsHandler();
                     }
                 }
             }
@@ -273,6 +250,18 @@ public class ModMessages {
                     } else if (packet.inputType() == 3) {
                         compBe.getCpu().setPadState(packet.arg1(), packet.arg2());
                     }
+                }
+            }
+        });
+    }
+
+    private static void handleSyncTerminal(SyncTerminalPacket packet, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            Player player = context.player();
+            if (player != null && player.level() != null && player.level().isLoaded(packet.pos())) {
+                BlockEntity be = player.level().getBlockEntity(packet.pos());
+                if (be instanceof ComputerBlockEntity compBe) {
+                    compBe.getCpu().setTerminalOutput(packet.lines());
                 }
             }
         });

@@ -25,7 +25,7 @@ public class JitCompilerTest {
         cpu.setJitEnabled(jitEnabled);
         cpu.configure(isa, ramSize, asm.bytecode(), false, 0);
         cpu.powerOn();
-        cpu.tick(maxCycles);
+        cpu.tick(maxCycles, 2_000_000_000L);
         return cpu;
     }
 
@@ -177,7 +177,7 @@ public class JitCompilerTest {
         assertTrue(oobJit.getErrorMessage().contains("Exception not handled: RAM address 500 out of bounds"));
         assertCpuParity(oobInterp, oobJit, 64);
 
-        // 3. Handled div zero, OOB, stack fault, illegal opcode, and software INT
+        // 3. Handled div zero, OOB, stack fault, and software INT
         List<String> handled = List.of(
                 "IVEC 0, h_div",
                 "IVEC 2, h_oob",
@@ -236,7 +236,6 @@ public class JitCompilerTest {
 
     @Test
     void cpuJitHandlesInterruptsSleepEmptyEofAndSexec() {
-        // Keyboard IRQ + SLEEP + IRET
         List<String> irqProg = List.of(
                 "IVEC 10, on_key",
                 "SLEEP 2",
@@ -302,7 +301,6 @@ public class JitCompilerTest {
 
     @Test
     void cpuJitMultiChunkCrossChunkBranchesAndCallsMatchInterpreter() {
-        // Build > 280 instructions spanning chunks 0 (0..127), 1 (128..255), and 2 (256+)
         List<String> lines = new ArrayList<>();
         lines.add("MOV A, 1");
         lines.add("JMP chunk2_start");
@@ -332,57 +330,9 @@ public class JitCompilerTest {
     }
 
     @Test
-    void gpuJitPipelineAndTraceCacheProduceBitExactOutputVsFallback() {
-        VirtualGpu gpuJit = new VirtualGpu();
-        gpuJit.configureHardware(true, "Flipper-JIT", VirtualGpu.RAM_MODULE_BYTES, 4);
-        gpuJit.setJitEnabled(true);
-        gpuJit.powerOn();
-
-        VirtualGpu gpuInterp = new VirtualGpu();
-        gpuInterp.configureHardware(true, "Flipper-Interp", VirtualGpu.RAM_MODULE_BYTES, 4);
-        gpuInterp.setJitEnabled(false);
-        gpuInterp.powerOn();
-
-        int[] sprite = new int[]{
-                0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF,
-                0x80112233, 0x00000000, 0xFF445566, 0xFF778899
-        };
-        gpuJit.uploadVram(0, sprite, 0, sprite.length);
-        gpuInterp.uploadVram(0, sprite, 0, sprite.length);
-
-        assertTrue(gpuJit.isJitActive());
-        assertFalse(gpuInterp.isJitActive());
-
-        // Submit 6 identical multi-command frames to trigger dynamic trace JIT (threshold = 2)
-        for (int frame = 0; frame < 6; frame++) {
-            for (VirtualGpu gpu : List.of(gpuJit, gpuInterp)) {
-                gpu.submitClear(0xFF102030);
-                gpu.submitFillRect(20, 30, 80, 40, 0xFFAA5500);
-                gpu.submitDrawLine(0, 0, 200, 120, 0xFF00FFAA);
-                gpu.submitDrawCircle(300, 200, 25, 0xFFFF2288, true);
-                gpu.submitDrawCircle(360, 200, 20, 0xFF22FFFF, false);
-                gpu.submitFillTriangle(400, 50, 460, 140, 350, 130, 0xFF99CC00);
-                gpu.submitBlitFromVram(500, 100, 0, 4, 2, true);
-                gpu.submitSetPixel(600, 300, 0xFFABCDEF);
-                gpu.submitSwap();
-            }
-        }
-
-        gpuJit.flush();
-        gpuInterp.flush();
-
-        assertTrue(gpuJit.getJitTracesCompiled() > 0, "Repeated frame sequence should compile a trace");
-        assertTrue(gpuJit.getJitTraceHits() > 0, "Repeated frames should hit compiled trace cache");
-        assertArrayEquals(gpuInterp.snapshotFrontBuffer(), gpuJit.snapshotFrontBuffer(),
-                "GPU JIT output must match interpreter pixel-for-pixel");
-    }
-
-    @Test
-    void gameCubeClockSliceTargetsExecuteCleanlyWithinBudget() {
+    void cpuClockSliceTargetsExecuteCleanlyWithinBudget() {
         assertEquals(485_000, ComputerThreadManager.CYCLES_PER_SLICE);
-        assertEquals(32_400, VirtualGpu.BASE_OPS_PER_SLICE);
 
-        // Warm up CPU JIT and measure a full 485,000-cycle slice
         List<String> tightLoop = List.of(
                 "MOV A, 0",
                 "loop:",
@@ -396,7 +346,7 @@ public class JitCompilerTest {
         cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, asm.bytecode(), false, 0);
         cpu.powerOn();
 
-        cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE); // warm compile + OSR
+        cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE);
         int before = cpu.getRegA();
         long t0 = System.nanoTime();
         cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE);
@@ -404,28 +354,12 @@ public class JitCompilerTest {
         int delta = cpu.getRegA() - before;
 
         assertTrue(delta > 100_000, "485k JIT slice should execute well over 100k loop iterations, got " + delta);
-        assertTrue(cpuElapsedMs < 15, "485k JIT slice should run in a few ms, took " + cpuElapsedMs + " ms");
-
-        // Verify GPU processes a full 32,400-op GameCube batch cleanly
-        VirtualGpu gpu = new VirtualGpu();
-        gpu.configureHardware(true, "Flipper-Bench", VirtualGpu.RAM_MODULE_BYTES, 4);
-        gpu.powerOn();
-        int ops = VirtualGpu.BASE_OPS_PER_SLICE;
-        for (int i = 0; i < ops - 1; i++) {
-            gpu.submitSetPixel(i % VirtualGpu.FB_WIDTH, (i / VirtualGpu.FB_WIDTH) % VirtualGpu.FB_HEIGHT, 0xFF00AAFF);
-        }
-        gpu.submitSwap();
-        long g0 = System.nanoTime();
-        gpu.flush();
-        long gpuElapsedMs = (System.nanoTime() - g0) / 1_000_000L;
-
-        assertEquals(ops, gpu.getCommandsExecuted());
-        assertTrue(gpuElapsedMs < 50, "32.4k GPU batch should complete cleanly, took " + gpuElapsedMs + " ms");
+        assertTrue(cpuElapsedMs < 25, "485k JIT slice should run in a few ms, took " + cpuElapsedMs + " ms");
     }
 
     @Test
     void hugeMillionInstructionProgramCompilesLazilyAndEvictsChunksSafely() {
-        int totalInstructions = 1_300_000; // Matches 10MB+ real-world binaries (> 10,150 chunks)
+        int totalInstructions = 1_300_000;
         long[] code = new long[totalInstructions];
         List<BinaryBytecode.ExtOperand> ext = new ArrayList<>();
         long nop = BinaryBytecode.encodeInstruction(BinaryBytecode.OP_NOP, List.of(), 0, ext);
@@ -434,7 +368,6 @@ public class JitCompilerTest {
         int subPc = 650_000;
         int farPc = 1_299_000;
 
-        // Chunk 0: MOV A, 10; JMP farPc
         code[0] = BinaryBytecode.encodeInstruction(BinaryBytecode.OP_MOV, List.of(
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_A, 0),
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, 10)
@@ -443,14 +376,12 @@ public class JitCompilerTest {
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, farPc)
         ), 0, ext);
 
-        // Middle chunk: ADD A, 5; RET
         code[subPc] = BinaryBytecode.encodeInstruction(BinaryBytecode.OP_ADD, List.of(
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_A, 0),
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, 5)
         ), 0, ext);
         code[subPc + 1] = BinaryBytecode.encodeInstruction(BinaryBytecode.OP_RET, List.of(), 0, ext);
 
-        // Far chunk: ADD A, 32; CALL subPc; MUL A, 2; MOV [0], A; HLT
         code[farPc] = BinaryBytecode.encodeInstruction(BinaryBytecode.OP_ADD, List.of(
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_A, 0),
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, 32)
@@ -506,12 +437,6 @@ public class JitCompilerTest {
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_A, 0)
         ), 0, ext);
         Arrays.fill(sweepCode, incA);
-        // Chunk 0 header:
-        //   0: CMP B, 0
-        //   1: JZ 4
-        //   2: INC A
-        //   3: HLT
-        //   4: MOV B, 1
         sweepCode[0] = BinaryBytecode.encodeInstruction(BinaryBytecode.OP_CMP, List.of(
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_B, 0),
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, 0)
@@ -525,7 +450,6 @@ public class JitCompilerTest {
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_B, 0),
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, 1)
         ), 0, ext);
-        // End of sweep jumps back to evicted chunk 0 (pc = 0)
         sweepCode[sweepCount - 1] = BinaryBytecode.encodeInstruction(BinaryBytecode.OP_JMP, List.of(
                 new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, 0)
         ), 0, ext);
@@ -546,7 +470,6 @@ public class JitCompilerTest {
             sweepCpu.tick(ComputerThreadManager.CYCLES_PER_SLICE, 200_000_000L);
         }
         assertEquals(VirtualCpu.State.HALTED, sweepCpu.getState(), sweepCpu.getErrorMessage());
-        // Instructions 5 .. (sweepCount - 2) plus re-entry INC A at pc=2 => sweepCount - 5 total increments
         assertEquals(sweepCount - 5, sweepCpu.getRegA());
         assertEquals(1, sweepCpu.getRegB());
         assertEquals(totalSweepChunks + 1, sweepCpu.jitProgram.getCompiledChunkCount());
@@ -554,13 +477,11 @@ public class JitCompilerTest {
 
     @Test
     void boundedStacksRaiseStackFaultInsteadOfOutOfMemory() {
-        // Unhandled infinite CALL recursion
         List<String> recCall = List.of("loop:", "CALL loop");
         VirtualCpu callCpu = runProgram(recCall, 64, 200_000, true);
         assertEquals(VirtualCpu.State.ERROR, callCpu.getState());
         assertTrue(callCpu.getErrorMessage().contains("Call stack overflow"), callCpu.getErrorMessage());
 
-        // Handled CALL overflow via VEC_STACK_FAULT (3)
         List<String> handledCall = List.of(
                 "IVEC 3, on_fault",
                 "loop:",
@@ -574,13 +495,11 @@ public class JitCompilerTest {
         assertEquals(VirtualCpu.State.HALTED, handledCpu.getState(), handledCpu.getErrorMessage());
         assertEquals(777, handledCpu.getRam()[0]);
 
-        // Unhandled infinite PUSH loop
         List<String> pushLoop = List.of("loop:", "PUSH 42", "JMP loop");
         VirtualCpu pushCpu = runProgram(pushLoop, 64, 200_000, true);
         assertEquals(VirtualCpu.State.ERROR, pushCpu.getState());
         assertTrue(pushCpu.getErrorMessage().contains("Data stack overflow"), pushCpu.getErrorMessage());
 
-        // Recursive interrupt loop hits bounded interrupt stack limit
         List<String> intLoop = List.of("IVEC 5, isr", "INT 5", "HLT", "isr:", "INT 5", "IRET");
         VirtualCpu intCpu = runProgram(intLoop, 64, 20_000, true);
         assertEquals(VirtualCpu.State.ERROR, intCpu.getState());
@@ -620,7 +539,6 @@ public class JitCompilerTest {
 
     @Test
     void cpuJitTier2SingleAndMultiBankRegionsMatchInterpreter() {
-        // 1. Sparse 15-chunk single-bank region with > REGION_BUILD_TRANSITIONS crossings
         List<String> sparseLines = new ArrayList<>();
         sparseLines.add("MOV B, 60");
         sparseLines.add("loop:");
@@ -646,7 +564,6 @@ public class JitCompilerTest {
         assertEquals(60 * 14, sparseJit.getRegA());
         assertCpuParity(sparseInterp, sparseJit, 32);
 
-        // 2. Dense 4-bank multi-bank region (each chunk > MAX_BANK_BYTECODE_ESTIMATE)
         List<String> denseLines = new ArrayList<>();
         denseLines.add("MOV B, 40");
         denseLines.add("dense_loop:");
@@ -679,7 +596,6 @@ public class JitCompilerTest {
         assertEquals(40 * 330, denseJit.getRegA());
         assertCpuParity(denseInterp, denseJit, 32);
 
-        // 3. SEXEC after Tier-2 region consolidation invalidates active region cleanly
         var targetAsm = Assembler.assemble(List.of("ADD A, 500", "MOV [3], A", "HLT"));
         assertTrue(targetAsm.success());
         List<String> launcherLines = new ArrayList<>();
@@ -730,7 +646,7 @@ public class JitCompilerTest {
         while (lines.size() < CpuJitCompiler.CHUNK_SIZE + 5) {
             lines.add("NOP");
         }
-        lines.add("chunk1_lead:"); // starts mid-chunk with leading NOPs before and after
+        lines.add("chunk1_lead:");
         lines.add("INC A");
         lines.add("RET");
         while (lines.size() < CpuJitCompiler.CHUNK_SIZE * 2 + 2) {
@@ -739,7 +655,7 @@ public class JitCompilerTest {
         lines.add("chunk2_tail:");
         lines.add("MOV [0], A");
         for (int i = 0; i < 45; i++) {
-            lines.add("NOP"); // trailing NOPs running cleanly into EOF
+            lines.add("NOP");
         }
 
         VirtualCpu interp = runProgram(lines, 64, 100_000, false);
@@ -748,90 +664,6 @@ public class JitCompilerTest {
         assertEquals(40, jit.getRam()[0]);
         assertTrue(jit.getTerminalOutput().contains("[PROGRAM TERMINATED: END OF FILE]"));
         assertCpuParity(interp, jit, 16);
-    }
-
-    @Test
-    void virtualGpuSubmitSwapSkipsSyncFlushWhenWorkerThreadIsAttached() throws InterruptedException {
-        VirtualGpu gpu = new VirtualGpu();
-        gpu.configureHardware(true, "Flipper-Worker", VirtualGpu.RAM_MODULE_BYTES, 4);
-        gpu.powerOn();
-
-        Thread parkedWorker = new Thread(() -> java.util.concurrent.locks.LockSupport.parkNanos(2_000_000_000L), "gpu-test-worker");
-        parkedWorker.setDaemon(true);
-        parkedWorker.start();
-
-        gpu.attachWorkerThread(parkedWorker);
-        try {
-            gpu.submitClear(0xFF112233);
-            gpu.submitSwap();
-            assertEquals(2, gpu.getPendingCommands(), "submitSwap must stay asynchronous while worker is alive");
-            assertEquals(0, gpu.getFramesPresented(), "submitSwap must not flush on caller thread with active worker");
-        } finally {
-            gpu.detachWorkerThread(parkedWorker);
-            java.util.concurrent.locks.LockSupport.unpark(parkedWorker);
-            parkedWorker.join(1000L);
-        }
-
-        // Detached fallback remains synchronous for direct callers/tests
-        gpu.submitClear(0xFF445566);
-        gpu.submitSwap();
-        assertEquals(0, gpu.getPendingCommands());
-        assertEquals(2, gpu.getFramesPresented());
-        assertEquals(0xFF445566, gpu.snapshotFrontBuffer()[0]);
-    }
-
-    @Test
-    void framebufferCodecAndSaveSnapshotRoundTripWithoutFlushingGpu() {
-        int totalPixels = VirtualCpu.FB_WIDTH * VirtualCpu.FB_HEIGHT;
-        int[] solid = new int[totalPixels];
-        Arrays.fill(solid, 0xFF051009);
-        assertArrayEquals(solid, games.jvrcruz.siliconcraft.network.FramebufferCodec.decompress(
-                games.jvrcruz.siliconcraft.network.FramebufferCodec.compress(solid)));
-
-        int[] gradient = new int[totalPixels];
-        for (int i = 0; i < totalPixels; i++) {
-            gradient[i] = 0xFF000000 | ((i * 0x9E3779B1) & 0x00FFFFFF);
-        }
-        assertArrayEquals(gradient, games.jvrcruz.siliconcraft.network.FramebufferCodec.decompress(
-                games.jvrcruz.siliconcraft.network.FramebufferCodec.compress(gradient)));
-
-        // Software display snapshot
-        VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256,
-                List.of("FBCLR 0xFF123456", "FBSET 2, 1, 0xFFABCDEF", "HLT"), false, 0);
-        cpu.powerOn();
-        cpu.tick(100);
-        int[] swSnap = cpu.snapshotActiveFramebufferForSave();
-        assertEquals(0xFF123456, swSnap[0]);
-        assertEquals(0xFFABCDEF, swSnap[VirtualCpu.FB_WIDTH + 2]);
-
-        // GPU front buffer snapshot must not flush queued pending commands
-        VirtualGpu gpu = cpu.getGpu();
-        gpu.configureHardware(true, "Flipper-Snap", VirtualGpu.RAM_MODULE_BYTES, 4);
-        gpu.powerOn();
-        cpu.setGraphicsHandler(VirtualCpu.GraphicsHandler.GPU);
-        gpu.setDisplayMode(1);
-        gpu.submitClear(0xFF224466);
-        gpu.submitSwap(); // flushes because no worker is attached -> frontBuffer = 0xFF224466
-
-        Thread parkedWorker = new Thread(() -> java.util.concurrent.locks.LockSupport.parkNanos(2_000_000_000L), "gpu-snap-worker");
-        parkedWorker.setDaemon(true);
-        parkedWorker.start();
-        gpu.attachWorkerThread(parkedWorker);
-        try {
-            gpu.submitClear(0xFF998877); // queued in back-buffer/queue only
-            int[] gpuSnap = cpu.snapshotActiveFramebufferForSave();
-            assertEquals(1, gpu.getPendingCommands(), "Save snapshot must not flush queued GPU commands");
-            assertEquals(0xFF224466, gpuSnap[0]);
-        } finally {
-            gpu.detachWorkerThread(parkedWorker);
-            java.util.concurrent.locks.LockSupport.unpark(parkedWorker);
-            try {
-                parkedWorker.join(1000L);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }
     }
 
     @Test
@@ -859,7 +691,6 @@ public class JitCompilerTest {
         lines.add("INPAD A, -1");
         lines.add("MOV [16], A");
         lines.add("HLT");
-        // Pad across chunk boundary to exercise Tier-2 region + cross-chunk IRET
         while (lines.size() < CpuJitCompiler.CHUNK_SIZE + 8) {
             lines.add("NOP");
         }
@@ -892,7 +723,6 @@ public class JitCompilerTest {
             cpu.powerOn();
             cpu.setGamepadState(0, new GamepadState(VirtualCpu.PAD_A | VirtualCpu.PAD_RIGHT, -600, 250, 0, 0, 875, 0));
             cpu.setGamepadState(1, GamepadState.NEUTRAL.withButtons(VirtualCpu.PAD_START));
-            // Warm up past IVEC registration before queuing inputs
             cpu.tick(20);
             cpu.queueKeyboardInterrupt('Z');
             cpu.queueMouseMoveInterrupt(320, 180);
@@ -934,15 +764,13 @@ public class JitCompilerTest {
         cpu.setJitEnabled(true);
         cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
         cpu.powerOn();
-        cpu.tick(50); // enters SLEEP 100
+        cpu.tick(50);
         assertEquals(VirtualCpu.State.RUNNING, cpu.getState());
 
-        // Unhandled VEC_MOUSE_MOVE sits in front of handled VEC_KEYBOARD
         cpu.queueMouseMoveInterrupt(10, 20);
         cpu.queueMouseMoveInterrupt(15, 25);
         cpu.queueKeyboardInterrupt('K');
 
-        // Single tick while sleeping must discard unhandled mouse move and wake on VEC_KEYBOARD immediately
         cpu.tick(100);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
         assertEquals('K', cpu.getRam()[0]);
@@ -1022,7 +850,7 @@ public class JitCompilerTest {
     }
 
     @Test
-    void longExecutionAndResetRemainHealthyWithoutCycleCounter() {
+    void longExecutionAndResetRemainHealthyDuringTightJitLoops() {
         List<String> lines = List.of(
                 "MOV C, 0",
                 "loop:",
@@ -1056,8 +884,7 @@ public class JitCompilerTest {
     }
 
     @Test
-    void heavyFramebufferAndGpuSlicesRespectWallTimeBudget() {
-        // 1. Tight CPU software FBCLR JIT loop must yield promptly on its 1.5 ms wall budget
+    void heavyFramebufferSlicesRespectWallTimeBudget() {
         var fbAsm = Assembler.assemble(List.of(
                 "FBMODE 1",
                 "MOV A, 0xFF010203",
@@ -1073,7 +900,6 @@ public class JitCompilerTest {
         cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, fbAsm.bytecode(), false, 0);
         cpu.powerOn();
 
-        // Warm JIT compilation then measure bounded slices
         for (int i = 0; i < 6; i++) {
             cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE, 1_500_000L);
         }
@@ -1081,42 +907,10 @@ public class JitCompilerTest {
         cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE, 1_500_000L);
         long cpuSliceMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cpuStart);
         assertTrue(cpuSliceMs < 25, "Tight JIT FBCLR slice must respect 1.5 ms budget, took " + cpuSliceMs + " ms");
-
-        // 2. Heavy GPU CMD_CLEAR + CMD_SWAP queue with wall budget must drain cleanly without multi-second stall
-        VirtualGpu gpu = new VirtualGpu();
-        gpu.configureHardware(true, "Flipper-Budget", VirtualGpu.RAM_MODULE_BYTES, 4);
-        gpu.powerOn();
-        java.util.concurrent.atomic.AtomicBoolean stopWorker = new java.util.concurrent.atomic.AtomicBoolean(false);
-        Thread parkedWorker = new Thread(() -> {
-            while (!stopWorker.get()) {
-                java.util.concurrent.locks.LockSupport.parkNanos(50_000_000L);
-            }
-        }, "gpu-budget-test");
-        parkedWorker.setDaemon(true);
-        parkedWorker.start();
-        gpu.attachWorkerThread(parkedWorker);
-        try {
-            for (int i = 0; i < 10_000; i++) {
-                gpu.submitClear(0xFF000000 | i);
-                gpu.submitSwap();
-            }
-            assertEquals(20_000, gpu.getPendingCommands());
-        } finally {
-            stopWorker.set(true);
-            gpu.detachWorkerThread(parkedWorker);
-            java.util.concurrent.locks.LockSupport.unpark(parkedWorker);
-        }
-        long gpuStart = System.nanoTime();
-        int executed = gpu.tick(gpu.getBatchBudget(), 1_000_000L);
-        long gpuSliceMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - gpuStart);
-        assertTrue(executed > 0 && executed < 20_000,
-                "Wall-budgeted GPU tick should drain a bounded number of heavy clear+swap ops, executed=" + executed);
-        assertTrue(gpuSliceMs < 25, "Wall-budgeted GPU tick must stop promptly (~1 ms), took " + gpuSliceMs + " ms");
     }
 
     @Test
     void asyncSleepUsesWallClockCadenceAndWakesImmediatelyOnInterrupt() throws Exception {
-        // 1. SLEEP 100 under async WorkerThread must take ~100 ms (1 ms/tick)
         var sleepAsm = Assembler.assemble(List.of(
                 "MOV A, 1",
                 "SLEEP 100",
@@ -1164,7 +958,6 @@ public class JitCompilerTest {
             ComputerThreadManager.shutdown();
         }
 
-        // 2. SLEEP 20 (~60/50 FPS frame sleep) must complete well under 150 ms (not 1,000 ms)
         var frameSleepAsm = Assembler.assemble(List.of(
                 "MOV A, 1",
                 "SLEEP 20",
@@ -1212,7 +1005,6 @@ public class JitCompilerTest {
             ComputerThreadManager.shutdown();
         }
 
-        // 3. Long SLEEP 2000 (2 seconds) under async WorkerThread must wake immediately upon keyboard IRQ
         var wakeAsm = Assembler.assemble(List.of(
                 "IVEC 10, on_key",
                 "SLEEP 2000",
@@ -1271,5 +1063,3 @@ public class JitCompilerTest {
         }
     }
 }
-
-

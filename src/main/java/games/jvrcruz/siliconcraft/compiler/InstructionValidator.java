@@ -1,7 +1,5 @@
 package games.jvrcruz.siliconcraft.compiler;
 
-import games.jvrcruz.siliconcraft.vm.BinaryBytecode;
-
 import java.util.*;
 
 public class InstructionValidator {
@@ -18,12 +16,6 @@ public class InstructionValidator {
             "SSIZE", "SREAD", "SWRITE", "SBLKR", "SBLKW", "SCOUNT", "SSEL", "SDRV", "SEXEC",
             // Framebuffer / Graphics
             "FBMODE", "FBSET", "FBGET", "FBCLR", "FBRECT", "FBLINE", "FBLIT", "FBSWAP", "FBWIDTH", "FBHEIGHT",
-            // GPU & Graphics Handler
-            "GFXSEL", "GFXSTAT", "GPUCLR", "GPURECT", "GPULINE", "GPUCIRC", "GPUTRI", "GPUVRAM", "GPUBLIT", "GPUSWAP", "GPUSYNC",
-            // ROMFS (read-only package filesystem)
-            "RFSCOUNT", "RFSOPEN", "RFSSIZE", "RFSNAME", "RFSREAD",
-            // Game Engine (sprites, 2D physics/camera, 3D scene/rasterizer, fixed-point trig, frame loop)
-            "GSPRITE", "G2D", "G3D", "GMATH", "GFRAME",
             // Audio Buffer & Sound
             "APUSH", "ABUFW", "ACLR", "ASTAT", "ATONE", "APLAY",
             // Adjacent peripherals
@@ -35,21 +27,11 @@ public class InstructionValidator {
     );
     public static final Set<String> ALL_INSTRUCTIONS_SET = new HashSet<>(ALL_INSTRUCTIONS);
 
-    public static final List<String> GPU_INSTRUCTIONS = List.of(
-            "FBMODE", "FBSET", "FBGET", "FBCLR", "FBRECT", "FBLINE", "FBLIT", "FBSWAP", "FBWIDTH", "FBHEIGHT",
-            "GPUCLR", "GPURECT", "GPULINE", "GPUCIRC", "GPUTRI", "GPUVRAM", "GPUBLIT", "GPUSWAP", "GPUSYNC"
-    );
-    public static final Set<String> GPU_INSTRUCTIONS_SET = new HashSet<>(GPU_INSTRUCTIONS);
-
     // Static Assembler Directives (processed by assembler/loader, do not require CPU silicon opcodes)
     public static final Set<String> ASSEMBLER_DIRECTIVES = Set.of(
             "ORG", "DB", "DW", "DL", "INCBIN"
     );
     public static final Set<String> ALL_DIRECTIVES_SET = new HashSet<>(ASSEMBLER_DIRECTIVES);
-
-    public static Set<String> getRequiredInstructions(byte[] binaryBytecode) {
-        return BinaryBytecode.getRequiredInstructions(binaryBytecode);
-    }
 
     public static Set<String> getRequiredInstructions(List<String> assemblyLines) {
         Set<String> required = new LinkedHashSet<>();
@@ -70,6 +52,10 @@ public class InstructionValidator {
             }
         }
         return required;
+    }
+
+    public static Set<String> getRequiredInstructions(byte[] binaryBytecode) {
+        return games.jvrcruz.siliconcraft.vm.BinaryBytecode.getRequiredInstructions(binaryBytecode);
     }
 
     public static List<String> getMissingInstructions(Set<String> required, List<String> supported) {

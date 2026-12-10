@@ -4,7 +4,6 @@ import games.jvrcruz.siliconcraft.blockentity.ComputerBlockEntity;
 import games.jvrcruz.siliconcraft.compiler.Assembler;
 import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
 import games.jvrcruz.siliconcraft.compiler.n2.N2Compiler;
-import games.jvrcruz.siliconcraft.data.GpuData;
 import games.jvrcruz.siliconcraft.data.ProgramEntry;
 import games.jvrcruz.siliconcraft.data.ProgramSavedData;
 import games.jvrcruz.siliconcraft.data.RomData;
@@ -240,7 +239,9 @@ public class BinaryBytecodeTest {
     @Test
     void rustCompilerAndJavaAssemblerEmitIdentical64BitBinaryAndExecuteEqually(@TempDir Path tmp) throws Exception {
         Path compilerDir = Path.of("compiler").toAbsolutePath().normalize();
-        Path releaseBin = compilerDir.resolve("target/release/scc");
+        Path releaseBin = Files.isExecutable(compilerDir.resolve("target/release/scc.exe"))
+                ? compilerDir.resolve("target/release/scc.exe")
+                : compilerDir.resolve("target/release/scc");
         assertTrue(Files.isExecutable(releaseBin),
                 "Expected release scc binary at " + releaseBin + " (run cargo build --release in compiler/)");
 

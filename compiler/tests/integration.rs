@@ -35,7 +35,12 @@ fn latest_docs_dir() -> PathBuf {
 }
 
 fn default_opts() -> BuildOptions {
-    BuildOptions::default()
+    BuildOptions {
+        entrypoint: None,
+        include_dirs: Vec::new(),
+        output_name: None,
+        target: None,
+    }
 }
 
 #[test]
@@ -163,19 +168,18 @@ end
 }
 
 #[test]
-fn compiles_gpu_and_controller_apis() {
+fn compiles_graphics_and_controller_apis() {
     let src = r#"
 import <std>
 import <Glass>
 import <GameController>
 
 func main()
-    use_gpu()
-    gpu_clear(0xFF102030)
-    gpu_rect(10, 20, 100, 50, COLOR_WHITE)
-    gpu_line(0, 0, 100, 100, COLOR_GREEN)
-    gpu_circle(200, 120, 30, COLOR_RED)
-    gpu_swap()
+    fb_mode(1)
+    fb_clear(0xFF102030)
+    fb_rect(10, 20, 100, 50, COLOR_WHITE)
+    fb_line(0, 0, 100, 100, COLOR_GREEN)
+    fb_swap()
 
     local lx = gc_axis(0, GC_AXIS_LEFT_X)
     local lt = gc_left_trigger(0)
@@ -184,12 +188,12 @@ func main()
     end
 end
 "#;
-    let out = compile_n2_source(src, "main.n2", "gpu_pad.sc")
-        .unwrap_or_else(|e| panic!("Failed GPU + controller compile: {:?}", e));
+    let out = compile_n2_source(src, "main.n2", "fb_pad.sc")
+        .unwrap_or_else(|e| panic!("Failed graphics + controller compile: {:?}", e));
     assert!(out.package.required_instructions.contains("INAXIS"));
     assert!(out.package.required_instructions.contains("INPAD"));
-    assert!(out.package.required_instructions.contains("GPUCLR"));
-    assert!(out.package.required_instructions.contains("GPUSWAP"));
+    assert!(out.package.required_instructions.contains("FBCLR"));
+    assert!(out.package.required_instructions.contains("FBSWAP"));
 }
 
 #[test]
@@ -242,7 +246,7 @@ fn resolves_include_dirs_for_n2_and_assembly() {
         entrypoint: Some("main.n2".to_string()),
         include_dirs: vec![lib_dir.clone()],
         output_name: Some("inc_n2.sc".to_string()),
-        ..BuildOptions::default()
+        target: None,
     };
     let n2_out = compile_path(&proj_dir, &opts)
         .unwrap_or_else(|e| panic!("Failed N2 -I test: {:?}", e));
@@ -260,7 +264,6 @@ fn resolves_include_dirs_for_n2_and_assembly() {
         include_dirs: vec![lib_dir],
         output_name: Some("inc_asm.sc".to_string()),
         target: Some("asm".to_string()),
-        ..BuildOptions::default()
     };
     let asm_out = compile_path(&proj_dir, &asm_opts)
         .unwrap_or_else(|e| panic!("Failed ASM -I test: {:?}", e));
@@ -395,108 +398,3 @@ fn emits_64bit_scbc_instructions_and_segments() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
-
-#[test]
-fn compiles_game_engine_n2_and_bundles_romfs_assets() {
-    let sheet = compile_path(&repo_root().join("engine/game/examples/compressed-sprites"), &default_opts())
-        .expect("independent spritesheet example must compile");
-    let sheet_info = inspect_sc_summary(&sheet.package.to_bytes().unwrap()).unwrap();
-    assert!(sheet_info.contains("assets/hero.scsht"));
-    let native = compile_path(&repo_root().join("engine/game/examples/native-assets"), &default_opts())
-        .expect("native Game example must compile with g3d_load_model");
-    let native_info = inspect_sc_summary(&native.package.to_bytes().expect("serialize native Game example"))
-        .expect("inspect native asset package");
-    assert!(native_info.contains("assets/hero.sctex"));
-    assert!(native_info.contains("assets/crate.scmesh"));
-    assert!(!native_info.contains(".png"));
-    assert!(!native_info.contains(".obj"));
-    // 1) Multi-file 17_romfs_game_project auto-bundles assets/* into romfs
-    let project_dir = latest_docs_dir().join("n-language/n2/examples/17_romfs_game_project");
-    let res = compile_path(&project_dir, &default_opts())
-        .unwrap_or_else(|e| panic!("Failed to compile 17_romfs_game_project: {:?}", e));
-    assert!(!res.package.romfs.is_empty(), "Expected auto-bundled romfs section");
-    assert!(res.package.required_instructions.contains("RFSCOUNT"));
-    assert!(res.package.required_instructions.contains("RFSOPEN"));
-    assert!(res.package.required_instructions.contains("GSPRITE"));
-    assert!(res.package.required_instructions.contains("G2D"));
-    assert!(res.package.required_instructions.contains("G3D"));
-    assert!(res.package.required_instructions.contains("GFRAME"));
-
-    let pkg_bytes = res.package.to_bytes().expect("serialize romfs SCPK");
-    let manifest = ScPackage::parse_manifest(&pkg_bytes).expect("parse romfs manifest");
-    assert_eq!(manifest.sections.len(), 4);
-    assert_eq!(
-        manifest.sections[3].id,
-        siliconcraft_compiler::binary::SECTION_ROMFS
-    );
-    let roundtrip = ScPackage::from_bytes(&pkg_bytes).expect("roundtrip romfs SCPK");
-    assert_eq!(roundtrip.romfs, res.package.romfs);
-    let info = inspect_sc_summary(&pkg_bytes).expect("inspect romfs sc");
-    assert!(info.contains("assets/hero.png"));
-    assert!(info.contains("assets/crate.obj"));
-    assert!(info.contains("assets/level.txt"));
-    assert!(!info.contains("README.md"));
-    assert!(!info.contains("main.n2"));
-
-    // 2) Single-file CLI --romfs and --asset flags
-    let tmp = std::env::temp_dir().join("scc_test_romfs_cli");
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(tmp.join("sprites")).unwrap();
-    fs::write(tmp.join("sprites/hero.txt"), b"SPRITE").unwrap();
-    fs::write(tmp.join("map.dat"), b"MAPDATA").unwrap();
-    fs::write(
-        tmp.join("game.n2"),
-        r#"
-import <std>
-import <Game>
-
-func main()
-    local c = romfs_count()
-    local h = romfs_open("tex/hero.txt")
-    local d = game_dist(0, 0, 3, 4)
-    println(c + h + d)
-end
-"#,
-    )
-    .unwrap();
-
-    let out_sc = tmp.join("out.sc");
-    let scc_bin = env!("CARGO_BIN_EXE_scc");
-    let status = Command::new(scc_bin)
-        .arg(tmp.join("game.n2"))
-        .arg("--romfs")
-        .arg(format!("{}:tex", tmp.join("sprites").display()))
-        .arg("--asset")
-        .arg(format!("{}:data/level1.dat", tmp.join("map.dat").display()))
-        .arg("-o")
-        .arg(&out_sc)
-        .status()
-        .expect("run scc with --romfs and --asset");
-    assert!(status.success(), "scc --romfs/--asset failed");
-
-    let cli_bytes = fs::read(&out_sc).unwrap();
-    let cli_pkg = ScPackage::from_bytes(&cli_bytes).expect("parse CLI romfs package");
-    assert!(!cli_pkg.romfs.is_empty());
-    assert!(cli_pkg.required_instructions.contains("GMATH"));
-    let cli_info = inspect_sc_summary(&cli_bytes).expect("inspect CLI sc");
-    assert!(cli_info.contains("tex/hero.txt"));
-    assert!(cli_info.contains("data/level1.dat"));
-
-    let _ = fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn compress_library_uses_existing_int_abi_and_validates_arity() {
-    let example = fs::read_to_string(repo_root().join("engine/compress/examples/roundtrip.n2")).unwrap();
-    let result = compile_n2_source(&example, "roundtrip.n2", "roundtrip.sc").expect("Compress example must compile");
-    assert!(result.package.required_instructions.contains("INT"));
-    assert!(!result.package.required_instructions.contains("GMATH"));
-    for algorithm in ["zstd", "lzma", "gzip", "zlib", "deflate"] {
-        let source = format!("import <Compress>\nfunc main()\n local n = {algorithm}_compress(100 + 1, 4, 200 + 2, 128)\n local m = {algorithm}_decompress(202, n, 500, 4)\nend\n");
-        let result = compile_n2_source(&source, "test.n2", "test.sc").expect("all codec wrappers must compile");
-        assert!(result.package.required_instructions.contains("INT"));
-        let invalid = format!("import <Compress>\nfunc main()\n {algorithm}_compress(1)\nend\n");
-        assert!(compile_n2_source(&invalid, "bad.n2", "bad.sc").is_err());
-    }
-}
-
