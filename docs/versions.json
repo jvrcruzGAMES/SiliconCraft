@@ -1,6 +1,10 @@
 {
-  "latest": "0.1.2",
+  "latest": "0.2.0",
   "versions": [
+    {
+      "version": "0.2.0",
+      "sha256": "73e83bc3b9306a87403fb803ad0583684c9a7b122cf8c07b718b71cec699019b"
+    },
     {
       "version": "0.1.2",
       "sha256": "19388ca6e458a1bf09ee6c71609f2378969badac4fe6f913e683e856ddf90e19"

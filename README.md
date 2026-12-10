@@ -2,7 +2,7 @@
 
 [Versioned documentation website](http://sc.jvrcruz.games/) · [Website build and release instructions](docs/README.md)
 
-[Documentation chapters](docs/versions/0.1.2/docs/README.md): [Getting Started](docs/versions/0.1.2/docs/getting-started/README.md) · [Assembly](docs/versions/0.1.2/docs/assembly/README.md) · [N1 (deprecated)](docs/versions/0.1.2/docs/n-language/n1/README.md) · [N2](docs/versions/0.1.2/docs/n-language/n2/README.md)
+[Documentation chapters](docs/versions/0.2.0/docs/README.md): [Getting Started](docs/versions/0.2.0/docs/getting-started/README.md) · [Assembly](docs/versions/0.2.0/docs/assembly/README.md) · [N2](docs/versions/0.2.0/docs/n-language/n2/README.md)
 
 [![Minecraft Version](https://img.shields.io/badge/Minecraft-1.21.1-brightgreen.svg)](https://neoforged.net/)
 [![Mod Loader](https://img.shields.io/badge/Loader-NeoForge-orange.svg)](https://neoforged.net/)
@@ -10,7 +10,7 @@
 
 **SiliconCraft** is a modular personal computing, microcontroller, and custom silicon architecture mod for Minecraft (NeoForge 1.21.1).
 
-Design your own silicon chips from silicon powder, assemble modular personal computers, write programs in the high-level **N language** or native assembly, render hardware-accelerated 960×540 retro graphics, synthesize 8-bit PCM audio, connect physical gamepads, and automate your world with custom virtual hardware—with the virtual CPU running on background workers and world interactions handled by the server tick.
+Design your own silicon chips from silicon powder, assemble modular personal computers, compile programs in the high-level **N2 language** or native assembly with the external **`scc`** toolchain, render 960×540 graphics, synthesize 8-bit PCM audio, connect physical gamepads, and automate your world with custom virtual hardware—with JIT-compiled CPUs running off the server tick loop and world peripheral operations drained safely through a bounded per-tick queue.
 
 ---
 
@@ -36,15 +36,17 @@ Design your own silicon chips from silicon powder, assemble modular personal com
 - **Custom Architectures**: Select instructions in the **Architecture Writer**, then use the resulting Architecture Writeup with silicon powder and redstone in the **Chip Forge**.
 - **Bespoke Instruction Sets**:
   - Choose which instructions your CPU supports, including arithmetic, logic, stack operations, subroutines, storage, graphics, audio, interrupts, peripherals, and networking.
-- **Integrated BIOS / ROM**: Write a program to a ROM chip with the **Programmer**, then combine it with your forged chip in the **SoC Manufacturer**.
+- **Integrated BIOS / ROM**: Import compiled `.sc` programs via the **Project Manager**, burn a program to a ROM chip with the **Programmer**, and combine it with your forged chip in the **SoC Manufacturer**.
 
 ---
 
-### 💾 Memory Forge & Programmer
+### 💾 Memory Forge, Project Manager & External Compiler (`scc`)
+- **External N2 Compiler (`compiler/`)**: Compile `.n2` and `.asm`/`.s` projects offline into portable `.sc` packages (`SCPK` v3 carrying 64-bit `SCBC` v1 bytecode) with CLI, **Make**, and **CMake** support ([compiler docs](docs/versions/0.2.0/docs/n-language/n2/compiler.md)). Legacy N1 (`.n`) is discontinued as of 0.2.0.
+- **Project Manager**: Upload `.sc` packages (with automatic compression and chunked transfer for large projects), rename, or remove programs from your world library.
 - **Memory Forge**: Construct high-capacity RAM sticks (2,048 KB each) and solid-state drives (Flash drives and high-throughput NVMe SSDs).
 - **Programmer**:
-  - Browse, inspect, and burn software onto removable storage drives.
-  - Tooltips clearly show the program's name, description, and required CPU instructions.
+  - Browse, inspect, and burn imported `.sc` software onto removable ROM chips and storage drives.
+  - Tooltips clearly show the program's name, architecture, and required CPU instructions.
   - Hold **SHIFT** to view the full, detailed opcode breakdown.
 
 ---
@@ -64,14 +66,14 @@ Design your own silicon chips from silicon powder, assemble modular personal com
 - **Keyboard Emulation (Built-in)**:
   - Arrow Keys / WASD, Space / Z (Jump / B), X (Spin / A), C / J (Run / Y), V / K (Action / X), Q / E (Shoulders), Enter (Start), Shift (Select).
 - **External Controller Integration**:
-  - In 0.1.2, read both sticks and triggers as analog values, plus L3/R3 stick buttons, using `INAXIS` or N2 `<GameController>` helpers.
+  - Read both sticks and triggers as analog values, plus L3/R3 stick buttons, using `INAXIS` or N2 `<GameController>` helpers.
   - Seamlessly connect your physical gamepad (Xbox, PlayStation, Nintendo Switch, Steam Deck) when **Controlify** is installed.
 
 ---
 
-### ⚡ Threading & Performance Architecture
-- **Off-Thread Execution**: CPU execution is offloaded from Minecraft's main tick loop to clustered background worker threads.
-- **Zero World Lag**: Computers execute up to 2.5 MHz clock speeds while consuming less than 5% of a CPU core.
+### ⚡ Threading, JIT & Unbound Runtime Architecture
+- **3-Tier Bytecode JIT & Off-Thread Execution**: `SCBC` binary bytecode and Assembly programs are compiled to JVM bytecode (`CpuJitCompiler`) and executed on clustered background worker threads (`ComputerThreadManager`) independently of Minecraft's main server tick loop.
+- **Bounded Per-Tick Peripheral Queue**: Computer blocks do not attach permanent server-tick tickers; world-touching peripheral operations enqueue into `PeripheralTickQueue` (capped at 64 operations and 5 ms per server tick) while `ActiveComputerSyncRegistry` feeds `TIME` and syncs active machines cleanly.
 - **Clean Unloading**: Zero hang times on game save, chunk unload, or forced server shutdown.
 
 ---
@@ -92,7 +94,7 @@ SiliconCraft works completely out-of-the-box as a standalone mod, but seamlessly
 | **Curios** | Modrinth / CurseForge | Client & Server | Inventory Manager access to accessory slots and item transfers. |
 | **Nature's Compass / Explorer's Compass** | Modrinth / CurseForge | Client & Server | Digital compass peripherals for biome and structure searches, respectively. |
 
-Sable Companion is included inside the mod JAR; it does not need a separate installation. Without Mekanism, the Gas Detector remains craftable but cannot handle chemicals, and radiation readings return empty text. Environment Detector world coordinates work with or without Sable. See the [peripheral reference](docs/versions/0.1.2/docs/assembly/peripherals.md) for details.
+Sable Companion is included inside the mod JAR; it does not need a separate installation. Without Mekanism, the Gas Detector remains craftable but cannot handle chemicals, and radiation readings return empty text. Environment Detector world coordinates work with or without Sable. See the [peripheral reference](docs/versions/0.2.0/docs/assembly/peripherals.md) for details.
 
 ---
 
@@ -101,8 +103,8 @@ Sable Companion is included inside the mod JAR; it does not need a separate inst
 ### 1. Synthesize a System-on-Chip (SoC)
 1. Choose your instructions in the **Architecture Writer** and create an **Architecture Writeup**.
 2. Forge a chip using the writeup, **Silicon Powder**, and **Redstone Dust** in the **Chip Forge**.
-3. Compile a program and write it to a ROM chip using the **Programmer**.
-4. Combine the chip and programmed ROM with the required materials in the **SoC Manufacturer**. See the [getting started guide](docs/versions/0.1.2/docs/getting-started/README.md) for the full workflow.
+3. Compile your `.n2` or `.asm` project into a `.sc` package using **`scc`**, upload it via the **Project Manager**, and write it to a ROM chip using the **Programmer**.
+4. Combine the chip and programmed ROM with the required materials in the **SoC Manufacturer**. See the [getting started guide](docs/versions/0.2.0/docs/getting-started/README.md) for the full workflow.
 
 ### 2. Assemble Your Computer
 1. Place a **Computer Case** on the ground.
@@ -121,8 +123,8 @@ Sable Companion is included inside the mod JAR; it does not need a separate inst
 
 | Component | Specification |
 |---|---|
-| **Architecture** | 16/32-Bit Register & Stack Architecture |
-| **Clock Speed** | ~2.5 MHz (cooperative time-sliced execution) |
+| **Architecture** | 16/32-Bit Register & Stack Architecture (64-bit `SCBC` v1 bytecode, 3-tier JVM JIT) |
+| **Execution Throughput** | Up to ~485 MHz slice budget (off-tick cooperative JIT worker threads) |
 | **RAM Module Capacity** | 2,048 KB (2 MB) per module, up to 16,384 KB across eight expansion slots |
 | **Storage Capacity** | Up to 2,048 MB (2 GiB) Flash / NVMe per slot |
 | **Display (Text)** | 40 Columns × 13 Rows CRT Phosphor Console |
@@ -144,14 +146,14 @@ SiliconCraft computers and machines can be assembled into Sable sub-levels with 
 
 ## N2 networking
 
-N2 supports HTTP request and routing helpers, HTTP/3, WebSocket and secure WebSocket, and raw TCP and UDP sockets. The Minecraft server runs connections and controls whether guest programs can open listening ports. [Network guide](docs/versions/0.1.2/docs/n-language/n2/network.md)
+N2 supports HTTP request and routing helpers, HTTP/3, WebSocket and secure WebSocket, and raw TCP and UDP sockets. The Minecraft server runs connections and controls whether guest programs can open listening ports. [Network guide](docs/versions/0.2.0/docs/n-language/n2/network.md)
 
 ## Peripherals
 
-Connect built-in peripherals to computers directly or through Serial Cables and Serial Expansions. Programs use the same peripheral instructions from Assembly and N2 DeviceKit. [Assembly peripherals](docs/versions/0.1.2/docs/assembly/peripherals.md) · [N2 DeviceKit](docs/versions/0.1.2/docs/n-language/n2/peripherals.md)
+Connect built-in peripherals to computers directly or through Serial Cables and Serial Expansions. Programs use the same peripheral instructions from Assembly and N2 DeviceKit. [Assembly peripherals](docs/versions/0.2.0/docs/assembly/peripherals.md) · [N2 DeviceKit](docs/versions/0.2.0/docs/n-language/n2/peripherals.md)
 
-The Environment Detector can report its center as JSON world coordinates using `PERIPHERAL_ENV_POSITION` (`0x42D`). It works without Sable and follows the structure's world position when mounted on a Sable sublevel. [Method reference](docs/versions/0.1.2/docs/assembly/peripherals.md#environment-detector)
+The Environment Detector can report its center as JSON world coordinates using `PERIPHERAL_ENV_POSITION` (`0x42D`). It works without Sable and follows the structure's world position when mounted on a Sable sublevel. [Method reference](docs/versions/0.2.0/docs/assembly/peripherals.md#environment-detector)
 
 ## Create peripherals
 
-The Airship Sensor uses Create: Aeronautics and Sable for airship telemetry. The Digital Redstone Link uses Create to control named wireless redstone channels. [Assembly setup and examples](docs/versions/0.1.2/docs/assembly/create-peripherals.md) · [N2 examples](docs/versions/0.1.2/docs/n-language/n2/create-peripherals.md)
+The Airship Sensor uses Create: Aeronautics and Sable for airship telemetry. The Digital Redstone Link uses Create to control named wireless redstone channels. [Assembly setup and examples](docs/versions/0.2.0/docs/assembly/create-peripherals.md) · [N2 examples](docs/versions/0.2.0/docs/n-language/n2/create-peripherals.md)

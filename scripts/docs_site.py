@@ -172,7 +172,6 @@ def navigation():
             {"Introduction": "n-language/n2/README.md"},
             {"Language guide": "n-language/n2/language.md"},
             {"Libraries": "n-language/n2/libraries.md"},
-            {"Game engine (<Game>)": "n-language/n2/games.md"},
             {"Projects and imports": "n-language/n2/projects.md"},
             {"External compiler (scc)": "n-language/n2/compiler.md"},
             {"DeviceKit peripherals": "n-language/n2/peripherals.md"},
