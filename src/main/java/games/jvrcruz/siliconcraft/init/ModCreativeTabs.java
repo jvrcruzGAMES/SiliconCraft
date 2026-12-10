@@ -19,7 +19,7 @@ public class ModCreativeTabs {
                     .displayItems((parameters, output) -> {
                         // Materials
                         output.accept(ModItems.SILICON_POWDER.get());
-                        output.accept(ModItems.CHIP.get());
+                        output.accept(CreativeHardwareItems.chip());
                         output.accept(ModItems.ARCHITECTURE_WRITEUP.get());
                         output.accept(ModItems.RAM.get());
                         output.accept(ModItems.ROM.get());

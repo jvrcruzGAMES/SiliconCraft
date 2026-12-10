@@ -860,7 +860,7 @@ public class ComputerBlockEntity extends BlockEntity implements MenuProvider, Co
     static CompoundTag serializeSocTag(SocData data, boolean includeBios) {
         CompoundTag socTag = new CompoundTag();
         ListTag instTag = new ListTag();
-        for (String s : data.instructions()) instTag.add(StringTag.valueOf(s));
+        for (String s : data.storedInstructions()) instTag.add(StringTag.valueOf(s));
         socTag.put("Instructions", instTag);
         socTag.putInt("RamCapacity", data.ramCapacity());
         if (includeBios && data.bios().length > 0) {

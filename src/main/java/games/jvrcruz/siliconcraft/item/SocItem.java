@@ -22,6 +22,9 @@ public class SocItem extends Item {
             tooltip.add(Component.literal("Unconfigured SoC Architecture").withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC));
         } else {
             tooltip.add(Component.translatable("tooltip.siliconcraft.soc.cpu", data.instructions().size()).withStyle(ChatFormatting.GOLD));
+            if (data.hasAllInstructions()) {
+                tooltip.add(Component.translatable("tooltip.siliconcraft.hardware.all_opcodes").withStyle(ChatFormatting.LIGHT_PURPLE));
+            }
             tooltip.add(Component.literal("  " + String.join(", ", data.instructions())).withStyle(ChatFormatting.DARK_AQUA));
             String ramStr = (data.ramCapacity() >= 1024) ? (data.ramCapacity() / 1024) + " KB" : data.ramCapacity() + " Bytes";
             tooltip.add(Component.translatable("tooltip.siliconcraft.soc.ram", ramStr).withStyle(ChatFormatting.GREEN));

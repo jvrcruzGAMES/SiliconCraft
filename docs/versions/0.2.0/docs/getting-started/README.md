@@ -56,6 +56,7 @@ The **Chip Forge** manufactures custom microchips according to an Architecture W
 6. Retrieve the forged **Chip**.
    > **Note**: The **Architecture Writeup is NEVER consumed** during fabrication! You can reuse it indefinitely to forge as many identical CPU chips as needed.
    > **Resource Efficiency**: Material costs scale with instruction set size, capped at a maximum of **16 Redstone Dust** and **12 Silicon Powder** per chip operation.
+   > **Creative Mode**: The **Creative Silicon Chip** (found in the SiliconCraft creative tab and JEI) supports every registered CPU opcode—including future additions—and keeps that capability when assembled into an SoC.
 
 ---
 

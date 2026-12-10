@@ -25,6 +25,19 @@ public record SocData(List<String> instructions, int ramCapacity, byte[] bios, b
     }
 
     @Override
+    public List<String> instructions() {
+        return HardwareInstructionSets.cpu(instructions);
+    }
+
+    public List<String> storedInstructions() {
+        return instructions;
+    }
+
+    public boolean hasAllInstructions() {
+        return HardwareInstructionSets.isAllAvailable(instructions);
+    }
+
+    @Override
     public boolean equals(Object o) {
         if (this == o) return true;
         if (!(o instanceof SocData other)) return false;
@@ -44,14 +57,14 @@ public record SocData(List<String> instructions, int ramCapacity, byte[] bios, b
 
     @Override
     public String toString() {
-        return "SocData[instructions=" + instructions.size() + ", ram=" + ramCapacity
+        return "SocData[instructions=" + instructions().size() + ", ram=" + ramCapacity
                 + ", biosBytes=" + bios.length + ", hasNvme=" + hasNvme
                 + ", storage=" + storageCapacity + "]";
     }
 
     public static final Codec<SocData> CODEC = RecordCodecBuilder.create(instance ->
         instance.group(
-            Codec.STRING.listOf().optionalFieldOf("instructions", List.of()).forGetter(SocData::instructions),
+            Codec.STRING.listOf().optionalFieldOf("instructions", List.of()).forGetter(SocData::storedInstructions),
             Codec.INT.optionalFieldOf("ramCapacity", 256).forGetter(SocData::ramCapacity),
             RomData.BYTE_ARRAY_CODEC.optionalFieldOf("bios", new byte[0]).forGetter(SocData::bios),
             Codec.BOOL.optionalFieldOf("hasNvme", false).forGetter(SocData::hasNvme),
@@ -61,7 +74,7 @@ public record SocData(List<String> instructions, int ramCapacity, byte[] bios, b
 
     public static final StreamCodec<ByteBuf, SocData> STREAM_CODEC = StreamCodec.composite(
         ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list()),
-        SocData::instructions,
+        SocData::storedInstructions,
         ByteBufCodecs.VAR_INT,
         SocData::ramCapacity,
         LargePayloadCodec.BYTE_ARRAY_STREAM_CODEC,

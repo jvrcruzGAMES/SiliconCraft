@@ -11,15 +11,20 @@ import games.jvrcruz.siliconcraft.compat.jei.recipe.MemoryForgeJeiRecipe;
 import games.jvrcruz.siliconcraft.compat.jei.recipe.SocManufacturerJeiRecipe;
 import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
 import games.jvrcruz.siliconcraft.data.*;
+import games.jvrcruz.siliconcraft.init.CreativeHardwareItems;
 import games.jvrcruz.siliconcraft.init.ModBlocks;
 import games.jvrcruz.siliconcraft.init.ModDataComponents;
 import games.jvrcruz.siliconcraft.init.ModItems;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
+import mezz.jei.api.ingredients.subtypes.ISubtypeInterpreter;
+import mezz.jei.api.ingredients.subtypes.UidContext;
+import mezz.jei.api.registration.IExtraIngredientRegistration;
 import mezz.jei.api.registration.IGuiHandlerRegistration;
 import mezz.jei.api.registration.IRecipeCatalystRegistration;
 import mezz.jei.api.registration.IRecipeCategoryRegistration;
 import mezz.jei.api.registration.IRecipeRegistration;
+import mezz.jei.api.registration.ISubtypeRegistration;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.ItemTags;
@@ -29,6 +34,7 @@ import net.minecraft.world.item.crafting.Ingredient;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 @JeiPlugin
 public class SiliconCraftJeiPlugin implements IModPlugin {
@@ -38,6 +44,33 @@ public class SiliconCraftJeiPlugin implements IModPlugin {
     @Override
     public ResourceLocation getPluginUid() {
         return PLUGIN_UID;
+    }
+
+    @Override
+    public void registerItemSubtypes(ISubtypeRegistration registration) {
+        registration.registerSubtypeInterpreter(ModItems.CHIP.get(), creativeSubtype(stack -> {
+            ChipData data = stack.get(ModDataComponents.CHIP_DATA.get());
+            return data != null && data.hasAllInstructions();
+        }));
+    }
+
+    private static ISubtypeInterpreter<ItemStack> creativeSubtype(Predicate<ItemStack> predicate) {
+        return new ISubtypeInterpreter<>() {
+            @Override
+            public Object getSubtypeData(ItemStack stack, UidContext context) {
+                return predicate.test(stack) ? "creative_all_opcodes" : null;
+            }
+
+            @Override
+            public String getLegacyStringSubtypeInfo(ItemStack stack, UidContext context) {
+                return predicate.test(stack) ? "creative_all_opcodes" : "";
+            }
+        };
+    }
+
+    @Override
+    public void registerExtraIngredients(IExtraIngredientRegistration registration) {
+        registration.addExtraItemStacks(List.of(CreativeHardwareItems.chip()));
     }
 
     @Override
@@ -53,6 +86,8 @@ public class SiliconCraftJeiPlugin implements IModPlugin {
 
     @Override
     public void registerRecipes(IRecipeRegistration registration) {
+        registration.addItemStackInfo(List.of(CreativeHardwareItems.chip()),
+                Component.translatable("jei.siliconcraft.info.creative_hardware"));
         // --- Chip Forge Recipes ---
         List<ChipForgeJeiRecipe> chipRecipes = new ArrayList<>();
 
