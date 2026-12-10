@@ -60,7 +60,7 @@
   "jei.siliconcraft.info.speaker": "A peripheral acoustic transducer. Place adjacent to a Personal Computer to broadcast its audio into the 3D world with spatial sound falloff.",
   "config.jade.plugin_siliconcraft": "SiliconCraft",
   "config.jade.plugin_siliconcraft.computer_provider": "Personal Computer Status",
-  "config.jade.plugin_siliconcraft.computer_provider_desc": "Displays CPU execution status, cycle counts, RAM/storage capacities, and SoC architecture information.",
+  "config.jade.plugin_siliconcraft.computer_provider_desc": "Displays CPU execution status, RAM/storage capacities, and SoC architecture information.",
   "config.jade.plugin_siliconcraft.machine_provider": "Machine Status & Progress",
   "config.jade.plugin_siliconcraft.machine_provider_desc": "Displays energy (FE), fuel burn ticks, progress bars, and operational state for SiliconCraft machines.",
   "config.jade.plugin_siliconcraft.speaker_provider": "Speaker Status",

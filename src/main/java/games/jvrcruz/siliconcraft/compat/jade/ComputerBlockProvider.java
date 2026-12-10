@@ -32,7 +32,6 @@ public class ComputerBlockProvider implements IBlockComponentProvider, IServerDa
                 data.putInt("BiosInstructions", computer.getSocData().getBiosInstructionCount());
             }
             data.putInt("CpuState", computer.getCpu().getState().ordinal());
-            data.putInt("Cycles", computer.getCpu().getCycles());
             data.putInt("Ram", computer.getEffectiveRamCapacity());
             data.putInt("Storage", computer.getEffectiveStorageCapacity());
             data.putInt("Drives", computer.getCpu().getStorageDriveCount());
@@ -94,9 +93,6 @@ public class ComputerBlockProvider implements IBlockComponentProvider, IServerDa
         }
 
         if (state == VirtualCpu.State.RUNNING || state == VirtualCpu.State.HALTED || state == VirtualCpu.State.PAUSED) {
-            tooltip.add(Component.literal("Cycles: ").withStyle(ChatFormatting.GRAY)
-                    .append(Component.literal(String.format("%,d", data.getInt("Cycles"))).withStyle(ChatFormatting.WHITE)));
-
             int displayMode = data.getInt("DisplayMode");
             tooltip.add(Component.literal("Display: ").withStyle(ChatFormatting.GRAY)
                     .append(Component.literal(displayMode == 1 ? "Framebuffer Direct Pixel" : "Text Terminal").withStyle(ChatFormatting.AQUA)));
