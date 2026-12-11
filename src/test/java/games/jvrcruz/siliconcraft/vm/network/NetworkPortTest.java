@@ -1,8 +1,7 @@
 package games.jvrcruz.siliconcraft.vm.network;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
-import games.jvrcruz.siliconcraft.compiler.n2.N2Compiler;
+import games.jvrcruz.siliconcraft.TestScc;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import org.junit.jupiter.api.Test;
 
@@ -396,7 +395,7 @@ class NetworkPortTest {
     @Test
     void n2HttpServerRunsThroughAssembledVmInstructions() throws Exception {
         int number = freePort(false);
-        var compiled = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <Network>
                 import <std>
 
@@ -439,13 +438,11 @@ class NetworkPortTest {
                 end
                 """.formatted(number));
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        assertTrue(assembled.requiredInstructions().containsAll(Set.of(
+        assertTrue(compiled.requiredInstructions().containsAll(Set.of(
                 "NLISTEN", "NACCEPT", "NRESPOND", "NCLOSE", "NSTATUS", "NRESULT")));
 
         var cpu = new VirtualCpu();
-        cpu.configure(assembled.requiredInstructions(), 65536, assembled.bytecode(), false, 0);
+        cpu.configure(compiled.requiredInstructions(), 65536, compiled.bytecode(), false, 0);
         cpu.getNetworkPort().setPolicy(listenerPolicy(Set.of(number), true));
         cpu.powerOn();
         var response = new CompletableFuture<String>();
@@ -485,10 +482,10 @@ class NetworkPortTest {
     @Test
     void assemblyCannotOpenAPortWithoutTheListenOpcodeOnTheSoc() {
         var cpu = new VirtualCpu();
-        var instructions = new java.util.HashSet<>(InstructionValidator.ALL_INSTRUCTIONS_SET);
+        var instructions = new java.util.HashSet<>(InstructionSet.ALL_INSTRUCTIONS_SET);
         instructions.remove("NLISTEN");
-        var assembly = Assembler.assemble(java.util.List.of("NLISTEN A, 1, 8443", "HLT"));
-        assertTrue(assembly.success());
+        var assembly = TestScc.assemble(java.util.List.of("NLISTEN A, 1, 8443", "HLT"));
+        assertTrue(assembly.success(), assembly.errors().toString());
         cpu.configure(instructions, 256, assembly.bytecode(), false, 0);
         cpu.powerOn();
         cpu.step();
@@ -568,7 +565,7 @@ class NetworkPortTest {
 
     @Test
     void httpHelpersRejectCallbacksWithWrongArity() {
-        var result = N2Compiler.compile("""
+        var result = TestScc.compileN2("""
                 from <Network> import http_get
                 func done(status)
                     return status
@@ -583,7 +580,7 @@ class NetworkPortTest {
 
     @Test
     void httpCallbacksReportBusyWithoutConsumingTheRawMailbox() {
-        var compiled = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <Network>
                 import <std>
 
@@ -601,10 +598,8 @@ class NetworkPortTest {
                 end
                 """);
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
         var cpu = new VirtualCpu();
-        cpu.configure(assembled.requiredInstructions(), 65536, assembled.bytecode(), false, 0);
+        cpu.configure(compiled.requiredInstructions(), 65536, compiled.bytecode(), false, 0);
         cpu.powerOn();
         for (int tick = 0; tick < 200 && cpu.getState() == VirtualCpu.State.RUNNING; tick++) cpu.tick(2500);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
@@ -613,17 +608,15 @@ class NetworkPortTest {
     }
 
     private static VirtualCpu compileHttpCpu(String source) {
-        var compiled = N2Compiler.compile(source);
+        var compiled = TestScc.compileN2(source);
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        assertTrue(assembled.requiredInstructions().containsAll(Set.of("CALL", "NREADY", "NUTF8", "NSTATUS", "NRESULT")));
+        assertTrue(compiled.requiredInstructions().containsAll(Set.of("CALL", "NREADY", "NUTF8", "NSTATUS", "NRESULT")));
         assertTrue(compiled.assembly().contains("CALL A"));
-        assertTrue(Arrays.stream(games.jvrcruz.siliconcraft.vm.BinaryBytecode.decodeScbc(assembled.bytecode()).code())
+        assertTrue(Arrays.stream(games.jvrcruz.siliconcraft.vm.BinaryBytecode.decodeScbc(compiled.bytecode()).code())
                 .anyMatch(word -> games.jvrcruz.siliconcraft.vm.BinaryBytecode.extractOpcode(word) == games.jvrcruz.siliconcraft.vm.BinaryBytecode.OP_CALL));
-        assertFalse(assembled.requiredInstructions().contains("NHTTP3"));
+        assertFalse(compiled.requiredInstructions().contains("NHTTP3"));
         var cpu = new VirtualCpu();
-        cpu.configure(assembled.requiredInstructions(), 65536, assembled.bytecode(), false, 0);
+        cpu.configure(compiled.requiredInstructions(), 65536, compiled.bytecode(), false, 0);
         return cpu;
     }
 

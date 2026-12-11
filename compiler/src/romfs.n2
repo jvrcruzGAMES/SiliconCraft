@@ -1,0 +1,448 @@
+-- Linked on demand by the N2 compiler. Every function runs on the guest CPU.
+
+func __rfs_u32(off)
+    local b0 = romfs_raw_read(off)
+    local b1 = romfs_raw_read(off + 1)
+    local b2 = romfs_raw_read(off + 2)
+    local b3 = romfs_raw_read(off + 3)
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+end
+
+func __rfs_valid()
+    local total = romfs_raw_size()
+    if total < 16 then
+        return 0
+    end
+    if romfs_raw_read(0) != 82 then
+        return 0
+    end
+    if romfs_raw_read(1) != 77 then
+        return 0
+    end
+    if romfs_raw_read(2) != 70 then
+        return 0
+    end
+    if romfs_raw_read(3) != 83 then
+        return 0
+    end
+    if __rfs_u32(4) != 1 then
+        return 0
+    end
+    local count = __rfs_u32(8)
+    if count < 0 then
+        return 0
+    end
+    if count > 1000000 then
+        return 0
+    end
+    if 16 + count * 16 > total then
+        return 0
+    end
+    return 1
+end
+
+func __rfs_strlen(ptr)
+    if ptr <= 0 then
+        return 0
+    end
+    local n = 0
+    while __rfs_peek(ptr + n) != 0 do
+        n = n + 1
+    end
+    return n
+end
+
+func __rfs_norm_path(src)
+    local len = __rfs_strlen(src)
+    local dst = __rfs_alloc(len + 2)
+    local out_len = 0
+    local i = 0
+    while i < len do
+        local ch = __rfs_peek(src + i)
+        if ch == 47 or ch == 92 then
+            i = i + 1
+        else
+            local seg_start = i
+            local seg_done = 0
+            while i < len and seg_done == 0 do
+                local c2 = __rfs_peek(src + i)
+                if c2 == 47 or c2 == 92 then
+                    seg_done = 1
+                else
+                    i = i + 1
+                end
+            end
+            local seg_len = i - seg_start
+            if seg_len == 1 and __rfs_peek(src + seg_start) == 46 then
+                seg_len = 0
+            elseif seg_len == 2 and __rfs_peek(src + seg_start) == 46 and __rfs_peek(src + seg_start + 1) == 46 then
+                if out_len > 0 then
+                    local popped = 0
+                    while out_len > 0 and popped == 0 do
+                        out_len = out_len - 1
+                        if __rfs_peek(dst + out_len) == 47 then
+                            popped = 1
+                        end
+                    end
+                end
+            elseif seg_len > 0 then
+                if out_len > 0 then
+                    __rfs_poke(dst + out_len, 47)
+                    out_len = out_len + 1
+                end
+                local k = 0
+                while k < seg_len do
+                    local c3 = __rfs_peek(src + seg_start + k)
+                    if c3 == 92 then
+                        c3 = 47
+                    end
+                    __rfs_poke(dst + out_len, c3)
+                    out_len = out_len + 1
+                    k = k + 1
+                end
+            end
+        end
+    end
+    __rfs_poke(dst + out_len, 0)
+    return dst
+end
+
+func __rfs_cmp_entry_name(norm_ptr, norm_len, name_off, name_len)
+    local min_len = norm_len
+    if name_len < min_len then
+        min_len = name_len
+    end
+    local k = 0
+    while k < min_len do
+        local a = __rfs_peek(norm_ptr + k)
+        local b = romfs_raw_read(name_off + k)
+        if a < b then
+            return -1
+        elseif a > b then
+            return 1
+        end
+        k = k + 1
+    end
+    if norm_len < name_len then
+        return -1
+    elseif norm_len > name_len then
+        return 1
+    end
+    return 0
+end
+
+func __rfs_find_index(path)
+    if __rfs_valid() == 0 then
+        return -1
+    end
+    local norm = __rfs_norm_path(path)
+    local norm_len = __rfs_strlen(norm)
+    if norm_len <= 0 then
+        return -1
+    end
+    local total = romfs_raw_size()
+    local count = __rfs_u32(8)
+    local lo = 0
+    local hi = count - 1
+    while lo <= hi do
+        local mid = (lo + hi) / 2
+        local eb = 16 + mid * 16
+        local name_off = __rfs_u32(eb)
+        local name_len = __rfs_u32(eb + 4)
+        if name_off < 16 or name_len <= 0 then
+            return -1
+        end
+        if name_off + name_len > total then
+            return -1
+        end
+        local cmp = __rfs_cmp_entry_name(norm, norm_len, name_off, name_len)
+        if cmp == 0 then
+            return mid
+        elseif cmp < 0 then
+            hi = mid - 1
+        else
+            lo = mid + 1
+        end
+    end
+    return -1
+end
+
+func __rfs_valid_handle(handle)
+    if handle <= 0 then
+        return 0
+    end
+    if __rfs_peek(handle) != 1380337713 then
+        return 0
+    end
+    return 1
+end
+
+func __rfs_romfs_count()
+    if __rfs_valid() == 0 then
+        return 0
+    end
+    return __rfs_u32(8)
+end
+
+func __rfs_romfs_exists(path)
+    if __rfs_find_index(path) >= 0 then
+        return 1
+    end
+    return 0
+end
+
+func __rfs_romfs_file_size(path)
+    local idx = __rfs_find_index(path)
+    if idx < 0 then
+        return -1
+    end
+    return __rfs_u32(16 + idx * 16 + 12)
+end
+
+func __rfs_romfs_name(index)
+    if __rfs_valid() == 0 then
+        return ""
+    end
+    local count = __rfs_u32(8)
+    if index < 0 or index >= count then
+        return ""
+    end
+    local eb = 16 + index * 16
+    local name_off = __rfs_u32(eb)
+    local name_len = __rfs_u32(eb + 4)
+    local total = romfs_raw_size()
+    if name_off < 16 or name_len <= 0 then
+        return ""
+    end
+    if name_off + name_len > total then
+        return ""
+    end
+    local buf = __rfs_alloc(name_len + 1)
+    romfs_raw_block_read(buf, name_off, name_len)
+    __rfs_poke(buf + name_len, 0)
+    return buf
+end
+
+func __rfs_romfs_open(path)
+    local idx = __rfs_find_index(path)
+    if idx < 0 then
+        return 0
+    end
+    local eb = 16 + idx * 16
+    local data_off = __rfs_u32(eb + 8)
+    local data_size = __rfs_u32(eb + 12)
+    local total = romfs_raw_size()
+    if data_off < 16 or data_size < 0 then
+        return 0
+    end
+    if data_off + data_size > total then
+        return 0
+    end
+    local handle = __rfs_alloc(4)
+    __rfs_poke(handle, 1380337713)
+    __rfs_poke(handle + 1, data_off)
+    __rfs_poke(handle + 2, data_size)
+    __rfs_poke(handle + 3, 0)
+    return handle
+end
+
+func __rfs_romfs_close(handle)
+    if __rfs_valid_handle(handle) == 0 then
+        return 0
+    end
+    __rfs_poke(handle, 0)
+    return 1
+end
+
+func __rfs_romfs_size(handle)
+    if __rfs_valid_handle(handle) == 0 then
+        return -1
+    end
+    return __rfs_peek(handle + 2)
+end
+
+func __rfs_romfs_tell(handle)
+    if __rfs_valid_handle(handle) == 0 then
+        return -1
+    end
+    return __rfs_peek(handle + 3)
+end
+
+func __rfs_romfs_eof(handle)
+    if __rfs_valid_handle(handle) == 0 then
+        return 1
+    end
+    if __rfs_peek(handle + 3) >= __rfs_peek(handle + 2) then
+        return 1
+    end
+    return 0
+end
+
+func __rfs_romfs_seek(handle, offset, origin)
+    if __rfs_valid_handle(handle) == 0 then
+        return -1
+    end
+    local size = __rfs_peek(handle + 2)
+    local pos = __rfs_peek(handle + 3)
+    local next_pos = 0
+    if origin == ROMFS_SEEK_SET then
+        next_pos = offset
+    elseif origin == ROMFS_SEEK_CUR then
+        next_pos = pos + offset
+    elseif origin == ROMFS_SEEK_END then
+        next_pos = size + offset
+    else
+        return -1
+    end
+    if next_pos < 0 then
+        next_pos = 0
+    elseif next_pos > size then
+        next_pos = size
+    end
+    __rfs_poke(handle + 3, next_pos)
+    return next_pos
+end
+
+func __rfs_romfs_read_byte(handle)
+    if __rfs_valid_handle(handle) == 0 then
+        return -1
+    end
+    local off = __rfs_peek(handle + 1)
+    local size = __rfs_peek(handle + 2)
+    local pos = __rfs_peek(handle + 3)
+    if pos >= size then
+        return -1
+    end
+    local val = romfs_raw_read(off + pos)
+    __rfs_poke(handle + 3, pos + 1)
+    return val
+end
+
+func __rfs_romfs_read_bytes(handle, dest_addr, count)
+    if __rfs_valid_handle(handle) == 0 then
+        return -1
+    end
+    if dest_addr < 0 then
+        return -1
+    end
+    if count <= 0 then
+        return 0
+    end
+    local off = __rfs_peek(handle + 1)
+    local size = __rfs_peek(handle + 2)
+    local pos = __rfs_peek(handle + 3)
+    local rem = size - pos
+    if rem <= 0 then
+        return 0
+    end
+    local n = count
+    if rem < n then
+        n = rem
+    end
+    romfs_raw_block_read(dest_addr, off + pos, n)
+    __rfs_poke(handle + 3, pos + n)
+    return n
+end
+
+func __rfs_romfs_read_list(handle, count)
+    if __rfs_valid_handle(handle) == 0 then
+        return []
+    end
+    if count <= 0 then
+        return []
+    end
+    local off = __rfs_peek(handle + 1)
+    local size = __rfs_peek(handle + 2)
+    local pos = __rfs_peek(handle + 3)
+    local rem = size - pos
+    if rem <= 0 then
+        return []
+    end
+    local n = count
+    if rem < n then
+        n = rem
+    end
+    local lst = __rfs_alloc(2 + n)
+    __rfs_poke(lst, n)
+    __rfs_poke(lst + 1, n)
+    romfs_raw_block_read(lst + 2, off + pos, n)
+    __rfs_poke(handle + 3, pos + n)
+    return lst
+end
+
+func __rfs_romfs_read_text(handle)
+    if __rfs_valid_handle(handle) == 0 then
+        return ""
+    end
+    local off = __rfs_peek(handle + 1)
+    local size = __rfs_peek(handle + 2)
+    local pos = __rfs_peek(handle + 3)
+    local rem = size - pos
+    if rem <= 0 then
+        return ""
+    end
+    local buf = __rfs_alloc(rem + 1)
+    romfs_raw_block_read(buf, off + pos, rem)
+    __rfs_poke(buf + rem, 0)
+    __rfs_poke(handle + 3, pos + rem)
+    return buf
+end
+
+func __rfs_romfs_read_line(handle)
+    if __rfs_valid_handle(handle) == 0 then
+        return ""
+    end
+    local off = __rfs_peek(handle + 1)
+    local size = __rfs_peek(handle + 2)
+    local pos = __rfs_peek(handle + 3)
+    if pos >= size then
+        return ""
+    end
+    local end_pos = pos
+    local found_nl = 0
+    while end_pos < size and found_nl == 0 do
+        if romfs_raw_read(off + end_pos) == 10 then
+            found_nl = 1
+        else
+            end_pos = end_pos + 1
+        end
+    end
+    local copy_len = end_pos - pos
+    if copy_len > 0 then
+        if romfs_raw_read(off + pos + copy_len - 1) == 13 then
+            copy_len = copy_len - 1
+        end
+    end
+    local buf = __rfs_alloc(copy_len + 1)
+    if copy_len > 0 then
+        romfs_raw_block_read(buf, off + pos, copy_len)
+    end
+    __rfs_poke(buf + copy_len, 0)
+    if found_nl == 1 then
+        __rfs_poke(handle + 3, end_pos + 1)
+    else
+        __rfs_poke(handle + 3, end_pos)
+    end
+    return buf
+end
+
+func __rfs_romfs_read_all_text(path)
+    local h = __rfs_romfs_open(path)
+    if h == 0 then
+        return ""
+    end
+    local txt = __rfs_romfs_read_text(h)
+    __rfs_romfs_close(h)
+    return txt
+end
+
+func __rfs_romfs_read_all_bytes(path)
+    local h = __rfs_romfs_open(path)
+    if h == 0 then
+        return []
+    end
+    local sz = __rfs_peek(h + 2)
+    local lst = __rfs_romfs_read_list(h, sz)
+    __rfs_romfs_close(h)
+    return lst
+end

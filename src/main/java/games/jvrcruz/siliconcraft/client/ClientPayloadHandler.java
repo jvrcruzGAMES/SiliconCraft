@@ -3,18 +3,20 @@ package games.jvrcruz.siliconcraft.client;
 import games.jvrcruz.siliconcraft.blockentity.ComputerBlockEntity;
 import games.jvrcruz.siliconcraft.client.audio.ComputerAudioPlayer;
 import games.jvrcruz.siliconcraft.compat.sable.SubLevelCoordinates;
+import games.jvrcruz.siliconcraft.network.ClientFramebufferSync;
 import games.jvrcruz.siliconcraft.network.PlayAudioPacket;
 import games.jvrcruz.siliconcraft.network.PeripheralNoticePacket;
+import games.jvrcruz.siliconcraft.network.RequestFramebufferResyncPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.network.chat.Component;
 import games.jvrcruz.siliconcraft.network.StopAudioPacket;
 import games.jvrcruz.siliconcraft.network.SyncFramebufferPacket;
-import games.jvrcruz.siliconcraft.network.FramebufferCodec;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 public class ClientPayloadHandler {
@@ -25,13 +27,12 @@ public class ClientPayloadHandler {
             if (player != null && player.level() != null && player.level().isLoaded(packet.pos())) {
                 BlockEntity be = player.level().getBlockEntity(packet.pos());
                 if (be instanceof ComputerBlockEntity compBe) {
-                    compBe.getCpu().setDisplayMode(packet.mode());
-                    int[] decompressed = FramebufferCodec.decompress(packet.compressedPixels());
-                    int[] framebuffer = compBe.getCpu().getFramebuffer();
-                    int offset = packet.offset();
-                    if (decompressed.length > 0 && offset >= 0 && offset <= framebuffer.length - decompressed.length) {
-                        System.arraycopy(decompressed, 0, framebuffer, offset, decompressed.length);
-                        compBe.getCpu().setFbDirty(true);
+                    ClientFramebufferSync sync = compBe.getClientFramebufferSync();
+                    ClientFramebufferSync.ApplyResult result = sync.apply(packet, compBe.getCpu());
+                    if (result == ClientFramebufferSync.ApplyResult.NEED_RESYNC) {
+                        PacketDistributor.sendToServer(
+                                new RequestFramebufferResyncPacket(packet.pos(), sync.getSyncedSeq())
+                        );
                     }
                 }
             }

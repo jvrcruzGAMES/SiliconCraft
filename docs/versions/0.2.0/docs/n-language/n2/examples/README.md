@@ -18,5 +18,6 @@ Compile these files with the external [`scc` compiler](../compiler.md) (`scc <fi
 | [network-mailbox.n2](network-mailbox.n2) | Low-level HTTP mailbox and buffer handling |
 | [network-routes.n2](network-routes.n2) | HTTP listener with routes (requires server opt-in) |
 | [peripheral-tools.n2](peripheral-tools.n2) | Note block and speaker calls |
+| [romfs-assets.n2](romfs-assets.n2) | Reading packaged `.scp` assets with `<RomFS>` (0.2.0) |
 
 [Chapter contents](../README.md)

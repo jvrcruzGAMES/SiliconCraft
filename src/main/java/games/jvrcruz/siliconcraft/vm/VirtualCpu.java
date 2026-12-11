@@ -1,8 +1,7 @@
 package games.jvrcruz.siliconcraft.vm;
 
 import games.jvrcruz.siliconcraft.vm.network.NetworkPort;
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
+import games.jvrcruz.siliconcraft.data.ScPackageFile;
 import games.jvrcruz.siliconcraft.data.ScProjectFile;
 
 import java.io.BufferedInputStream;
@@ -55,6 +54,9 @@ public class VirtualCpu {
     private List<BinaryBytecode.DataSegment> staticDataSegments = List.of();
     String pendingAssemblyError = null;
     private final Map<Integer, byte[]> driveBinaries = new HashMap<>();
+    private byte[] biosRomfs = new byte[0];
+    private byte[] activeRomfs = new byte[0];
+    private final Map<Integer, byte[]> driveRomfs = new HashMap<>();
     private final List<String> terminalOutput = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final StringBuilder lineBuffer = new StringBuilder();
     private final ByteArrayOutputStream utf8ByteBuf = new ByteArrayOutputStream();
@@ -93,6 +95,34 @@ public class VirtualCpu {
     private final int[] framebuffer = new int[FB_WIDTH * FB_HEIGHT];
     private final Object fbLock = new Object();
     private volatile boolean fbDirty = false;
+    private int clipX0 = 0;
+    private int clipY0 = 0;
+    private int clipX1 = FB_WIDTH;
+    private int clipY1 = FB_HEIGHT;
+    private boolean fbFullDirty = false;
+    private boolean fbHasScroll = false;
+    private int scrollX, scrollY, scrollW, scrollH, scrollDx, scrollDy, scrollFillColor;
+    private final List<DirtyRect> fbDirtyRects = new ArrayList<>();
+    private static final int MAX_DIRTY_RECTS = 8;
+    private static final long FULL_FRAME_AREA_THRESHOLD = (long) (FB_WIDTH * FB_HEIGHT) / 2L;
+
+    public record DirtyRect(int x, int y, int w, int h) {
+        public int x2() { return x + w; }
+        public int y2() { return y + h; }
+        public long area() { return (long) w * h; }
+    }
+
+    public record ScrollCommand(int x, int y, int w, int h, int dx, int dy, int fillColor) {}
+
+    public record DisplaySnapshot(
+            int mode,
+            boolean fullFrame,
+            ScrollCommand scroll,
+            List<DirtyRect> dirtyRects,
+            int[] fullPixels,
+            List<int[]> dirtyRectPixels
+    ) {}
+
     private volatile long activeSliceBudgetNanos = 10_000_000L;
 
     private static final int MAX_STACK_DEPTH = 65_536;
@@ -150,9 +180,6 @@ public class VirtualCpu {
     private int timerHz = 0;
     private long lastTimerNanos = 0;
 
-    // Assembler Directives
-    public static final Set<String> DIRECTIVES = InstructionValidator.ASSEMBLER_DIRECTIVES;
-
     public record CpuContext(int pc, int regA, int regB, int regC, int regD, boolean flagZ, boolean flagS, boolean restoreRegs) {}
     public record InterruptEvent(int vector, int regA, int regB, int regC) {}
 
@@ -202,21 +229,11 @@ public class VirtualCpu {
         Arrays.fill(framebuffer, 0xFF051009);
     }
 
-    public void configure(Set<String> instructions, int ramSize, List<String> assemblyLines, boolean hasNvme, int storageSize) {
-        if (assemblyLines == null || assemblyLines.isEmpty()) {
-            configure(instructions, ramSize, new byte[0], hasNvme, storageSize);
-            return;
-        }
-        var assembled = games.jvrcruz.siliconcraft.compiler.Assembler.assemble(assemblyLines);
-        if (!assembled.success()) {
-            configure(instructions, ramSize, new byte[0], hasNvme, storageSize);
-            this.pendingAssemblyError = String.join("; ", assembled.errors());
-            return;
-        }
-        configure(instructions, ramSize, assembled.bytecode(), hasNvme, storageSize);
+    public void configure(Set<String> instructions, int ramSize, byte[] bytecode, boolean hasNvme, int storageSize) {
+        configure(instructions, ramSize, bytecode, hasNvme, storageSize, new byte[0]);
     }
 
-    public void configure(Set<String> instructions, int ramSize, byte[] bytecode, boolean hasNvme, int storageSize) {
+    public void configure(Set<String> instructions, int ramSize, byte[] bytecode, boolean hasNvme, int storageSize, byte[] romfs) {
         this.supportedInstructions.clear();
         if (instructions != null) {
             for (String instr : instructions) {
@@ -231,6 +248,8 @@ public class VirtualCpu {
         int effectiveRam = Math.max(0, Math.min(ramSize, 64 * 1024 * 1024));
         this.ram = new int[effectiveRam];
         this.ivt.clear();
+        this.biosRomfs = sanitizeRomfs(romfs);
+        this.activeRomfs = this.biosRomfs;
         applyBinaryImage(bytecode);
         reset();
     }
@@ -356,15 +375,22 @@ public class VirtualCpu {
             clearPadStates();
             this.keyBuffer.clear();
             loadStaticData();
-            this.displayMode = 0;
-            Arrays.fill(this.framebuffer, 0xFF051009);
+            this.activeRomfs = this.biosRomfs;
+            synchronized (fbLock) {
+                this.displayMode = 0;
+                this.clipX0 = 0;
+                this.clipY0 = 0;
+                this.clipX1 = FB_WIDTH;
+                this.clipY1 = FB_HEIGHT;
+                Arrays.fill(this.framebuffer, 0xFF051009);
+                markFullDirtyLocked();
+            }
             clearAudioQueue();
             this.terminalOutput.clear();
             synchronized (this.lineBuffer) {
                 this.lineBuffer.setLength(0);
                 this.utf8ByteBuf.reset();
             }
-            this.fbDirty = true;
             this.selectedDrive = 0;
             for (int i = 0; i < MAX_DRIVES; i++) {
                 if (getDriveCapacity(i) > 0) {
@@ -395,7 +421,9 @@ public class VirtualCpu {
     }
 
     private void markFbDirty() {
-        this.fbDirty = true;
+        synchronized (fbLock) {
+            markFullDirtyLocked();
+        }
     }
 
     public void powerOn() {
@@ -867,6 +895,10 @@ public class VirtualCpu {
                 case BinaryBytecode.OP_FBRECT -> execFbRect(word);
                 case BinaryBytecode.OP_FBLINE -> execFbLine(word);
                 case BinaryBytecode.OP_FBLIT -> execFbLit(word);
+                case BinaryBytecode.OP_FBSCROLL -> execFbScroll(word);
+                case BinaryBytecode.OP_FBCOPY_RECT -> execFbCopyRect(word);
+                case BinaryBytecode.OP_FBCLIP -> execFbClip(word);
+                case BinaryBytecode.OP_FBLITX -> execFbLitEx(word);
                 case BinaryBytecode.OP_FBSWAP -> jitFbSwap();
                 case BinaryBytecode.OP_FBWIDTH -> {
                     requireOperands(word, 1, "FBWIDTH requires dest");
@@ -885,6 +917,9 @@ public class VirtualCpu {
                 }
                 case BinaryBytecode.OP_ATONE -> execATone(word);
                 case BinaryBytecode.OP_APLAY -> audioTriggered = true;
+                case BinaryBytecode.OP_RSIZE -> execRSize(word);
+                case BinaryBytecode.OP_RREAD -> execRRead(word);
+                case BinaryBytecode.OP_RBLKR -> execRBlkr(word);
                 case BinaryBytecode.OP_HLT -> {
                     state = State.HALTED;
                     flushLineBuffer();
@@ -1575,9 +1610,19 @@ public class VirtualCpu {
         }
 
         byte[] targetBinary = driveBinaries.get(drive);
+        byte[] targetRomfs = driveRomfs.getOrDefault(drive, new byte[0]);
         if (targetBinary == null || targetBinary.length == 0) {
             byte[] bytes = readDrivePrefix(drive, 16 * 1024 * 1024);
-            if (bytes != null && ((bytes.length >= 4
+            if (bytes != null && ScPackageFile.isScpPackage(bytes)) {
+                try {
+                    ScPackageFile.ParsedPackage parsed = ScPackageFile.parseBytes(bytes, "drive" + drive + ".scp");
+                    targetBinary = parsed.bytecode();
+                    targetRomfs = parsed.romfs();
+                } catch (IllegalArgumentException e) {
+                    triggerException(VEC_GENERAL_EXCEPTION, "Invalid drive .scp package: " + e.getMessage(), currentPc, summary);
+                    return;
+                }
+            } else if (bytes != null && ((bytes.length >= 4
                     && bytes[0] == ScProjectFile.MAGIC[0]
                     && bytes[1] == ScProjectFile.MAGIC[1]
                     && bytes[2] == ScProjectFile.MAGIC[2]
@@ -1591,22 +1636,19 @@ public class VirtualCpu {
                 }
             } else if (BinaryBytecode.isScbc(bytes)) {
                 targetBinary = bytes;
-            } else if (bytes != null && bytes.length > 0) {
-                int len = 0;
-                while (len < bytes.length && bytes[len] != 0) {
-                    len++;
+            }
+        }
+
+        if (targetBinary != null && ScPackageFile.isScpPackage(targetBinary)) {
+            try {
+                ScPackageFile.ParsedPackage parsed = ScPackageFile.parseBytes(targetBinary, "drive" + drive + ".scp");
+                targetBinary = parsed.bytecode();
+                if (targetRomfs == null || targetRomfs.length == 0) {
+                    targetRomfs = parsed.romfs();
                 }
-                if (len > 0) {
-                    String src = new String(bytes, 0, len, StandardCharsets.UTF_8).trim();
-                    if (!src.isEmpty()) {
-                        Assembler.AssemblerResult assembled = Assembler.assemble(Arrays.asList(src.split("\\r?\\n")));
-                        if (!assembled.success()) {
-                            triggerException(VEC_GENERAL_EXCEPTION, "Drive assembly failed: " + String.join("; ", assembled.errors()), currentPc, summary);
-                            return;
-                        }
-                        targetBinary = assembled.bytecode();
-                    }
-                }
+            } catch (IllegalArgumentException e) {
+                triggerException(VEC_GENERAL_EXCEPTION, "Invalid drive .scp package: " + e.getMessage(), currentPc, summary);
+                return;
             }
         }
 
@@ -1616,7 +1658,7 @@ public class VirtualCpu {
         }
 
         Set<String> req = BinaryBytecode.getRequiredInstructions(targetBinary);
-        List<String> missing = InstructionValidator.getMissingInstructions(req, new ArrayList<>(supportedInstructions));
+        List<String> missing = InstructionSet.getMissingInstructions(req, supportedInstructions);
         if (!missing.isEmpty()) {
             triggerException(VEC_ILLEGAL_OPCODE, "Target drive program uses unsupported instructions: " + missing, currentPc, summary);
             return;
@@ -1626,6 +1668,7 @@ public class VirtualCpu {
         peripheralBus.reset();
         applyBinaryImage(targetBinary);
         loadStaticData();
+        this.activeRomfs = sanitizeRomfs(targetRomfs);
         this.callStack.clear();
         this.callSp = 0;
         this.pc = 0;
@@ -1638,132 +1681,118 @@ public class VirtualCpu {
     // --- Framebuffer Instructions ---
     private void execFbMode(long word) {
         requireOperands(word, 1, "FBMODE requires mode");
-        int mode = readOperand(word, 0);
-        displayMode = mode;
-        fbDirty = true;
+        jitFbMode(readOperand(word, 0));
     }
 
     private void execFbSet(long word) {
         requireOperands(word, 3, "FBSET requires x, y, color");
-        int x = readOperand(word, 0);
-        int y = readOperand(word, 1);
-        int color = readOperand(word, 2);
-        if ((color & 0xFF000000) == 0) color |= 0xFF000000;
-        if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
-            framebuffer[y * FB_WIDTH + x] = color;
-            fbDirty = true;
-        }
+        jitFbSet(readOperand(word, 0), readOperand(word, 1), readOperand(word, 2));
     }
 
     private void execFbGet(long word) {
         requireOperands(word, 3, "FBGET requires dest, x, y");
-        int x = readOperand(word, 1);
-        int y = readOperand(word, 2);
-        int color = 0;
-        if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
-            color = framebuffer[y * FB_WIDTH + x];
-        }
-        writeOperand(word, 0, color);
+        writeOperand(word, 0, jitFbGet(readOperand(word, 1), readOperand(word, 2)));
     }
 
     private void execFbClr(long word) {
         requireOperands(word, 1, "FBCLR requires color");
-        int color = readOperand(word, 0);
-        if ((color & 0xFF000000) == 0) color |= 0xFF000000;
-        synchronized (fbLock) {
-            Arrays.fill(framebuffer, color);
-        }
-        fbDirty = true;
+        jitFbClr(readOperand(word, 0));
     }
 
     private void execFbRect(long word) {
         requireOperands(word, 5, "FBRECT requires x, y, w, h, color");
-        int rx = readOperand(word, 0);
-        int ry = readOperand(word, 1);
-        int rw = readOperand(word, 2);
-        int rh = readOperand(word, 3);
-        int color = readOperand(word, 4);
-        if ((color & 0xFF000000) == 0) color |= 0xFF000000;
-
-        int xStart = Math.max(0, rx);
-        int xEnd = Math.min(FB_WIDTH, rx + rw);
-        int yStart = Math.max(0, ry);
-        int yEnd = Math.min(FB_HEIGHT, ry + rh);
-
-        if (xEnd > xStart && yEnd > yStart) {
-            synchronized (fbLock) {
-                for (int y = yStart; y < yEnd; y++) {
-                    int rowOffset = y * FB_WIDTH;
-                    Arrays.fill(framebuffer, rowOffset + xStart, rowOffset + xEnd, color);
-                }
-            }
-            fbDirty = true;
-        }
+        jitFbRect(
+                readOperand(word, 0),
+                readOperand(word, 1),
+                readOperand(word, 2),
+                readOperand(word, 3),
+                readOperand(word, 4)
+        );
     }
 
     private void execFbLine(long word) {
         requireOperands(word, 5, "FBLINE requires x1, y1, x2, y2, color");
-        int x0 = readOperand(word, 0);
-        int y0 = readOperand(word, 1);
-        int x1 = readOperand(word, 2);
-        int y1 = readOperand(word, 3);
-        int color = readOperand(word, 4);
-        if ((color & 0xFF000000) == 0) color |= 0xFF000000;
-
-        long dx = Math.abs((long) x1 - x0);
-        long dy = Math.abs((long) y1 - y0);
-        boolean xMajor = dx >= dy;
-        long majorLength = xMajor ? dx : dy;
-        long minorLength = xMajor ? dy : dx;
-        long majorStart = xMajor ? x0 : y0;
-        long minorStart = xMajor ? y0 : x0;
-        int majorDirection = (xMajor ? x0 <= x1 : y0 <= y1) ? 1 : -1;
-        int minorDirection = (xMajor ? y0 <= y1 : x0 <= x1) ? 1 : -1;
-        int majorLimit = (xMajor ? FB_WIDTH : FB_HEIGHT) - 1;
-
-        long firstStep = Math.max(0, majorDirection > 0 ? -majorStart : majorStart - majorLimit);
-        long lastStep = Math.min(majorLength, majorDirection > 0 ? majorLimit - majorStart : majorStart);
-        synchronized (fbLock) {
-            for (long step = firstStep; step <= lastStep; step++) {
-                long minorStep = majorLength == 0 ? 0
-                        : Long.divideUnsigned(step * minorLength + (majorLength - 1) / 2, majorLength);
-                long major = majorStart + step * majorDirection;
-                long minor = minorStart + minorStep * minorDirection;
-                long x = xMajor ? major : minor;
-                long y = xMajor ? minor : major;
-                if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
-                    framebuffer[(int) y * FB_WIDTH + (int) x] = color;
-                }
-            }
-        }
-        fbDirty = true;
+        jitFbLine(
+                readOperand(word, 0),
+                readOperand(word, 1),
+                readOperand(word, 2),
+                readOperand(word, 3),
+                readOperand(word, 4)
+        );
     }
 
     private void execFbLit(long word) {
         requireOperands(word, 5, "FBLIT requires x, y, ram_src, w, h");
-        int dx = readOperand(word, 0);
-        int dy = readOperand(word, 1);
-        int ramSrc = readOperand(word, 2);
-        int bw = readOperand(word, 3);
-        int bh = readOperand(word, 4);
+        jitFbLit(
+                readOperand(word, 0),
+                readOperand(word, 1),
+                readOperand(word, 2),
+                readOperand(word, 3),
+                readOperand(word, 4)
+        );
+    }
 
-        synchronized (fbLock) {
-            for (int py = 0; py < bh; py++) {
-                int targetY = dy + py;
-                if (targetY < 0 || targetY >= FB_HEIGHT) continue;
-                for (int px = 0; px < bw; px++) {
-                    int targetX = dx + px;
-                    if (targetX < 0 || targetX >= FB_WIDTH) continue;
-                    int ramIndex = ramSrc + py * bw + px;
-                    if (ramIndex >= 0 && ramIndex < ram.length) {
-                        int c = ram[ramIndex];
-                        if ((c & 0xFF000000) == 0) c |= 0xFF000000;
-                        framebuffer[targetY * FB_WIDTH + targetX] = c;
-                    }
-                }
-            }
+    private void execFbScroll(long word) {
+        int count = opCount(word);
+        if (count != 6 && count != 7) {
+            throw new IllegalArgumentException("FBSCROLL requires x, y, w, h, dx, dy[, fill_color]");
         }
-        fbDirty = true;
+        int x = readOperand(word, 0);
+        int y = readOperand(word, 1);
+        int w = readOperand(word, 2);
+        int h = readOperand(word, 3);
+        int dx = readOperand(word, 4);
+        int dy = readOperand(word, 5);
+        if (count == 7) {
+            jitFbScroll(x, y, w, h, dx, dy, readOperand(word, 6));
+        } else {
+            jitFbScrollDefault(x, y, w, h, dx, dy);
+        }
+    }
+
+    private void execFbCopyRect(long word) {
+        requireOperands(word, 6, "FBCOPY_RECT requires src_x, src_y, w, h, dst_x, dst_y");
+        jitFbCopyRect(
+                readOperand(word, 0),
+                readOperand(word, 1),
+                readOperand(word, 2),
+                readOperand(word, 3),
+                readOperand(word, 4),
+                readOperand(word, 5)
+        );
+    }
+
+    private void execFbClip(long word) {
+        int count = opCount(word);
+        if (count == 0) {
+            jitFbResetClip();
+        } else if (count == 4) {
+            jitFbClip(
+                    readOperand(word, 0),
+                    readOperand(word, 1),
+                    readOperand(word, 2),
+                    readOperand(word, 3)
+            );
+        } else {
+            throw new IllegalArgumentException("FBCLIP requires 0 operands or x, y, w, h");
+        }
+    }
+
+    private void execFbLitEx(long word) {
+        requireOperands(word, 11, "FBLITX requires dst_x, dst_y, dst_w, dst_h, ram_src, src_stride, src_x, src_y, src_w, src_h, flags");
+        jitFbLitEx(
+                readOperand(word, 0),
+                readOperand(word, 1),
+                readOperand(word, 2),
+                readOperand(word, 3),
+                readOperand(word, 4),
+                readOperand(word, 5),
+                readOperand(word, 6),
+                readOperand(word, 7),
+                readOperand(word, 8),
+                readOperand(word, 9),
+                readOperand(word, 10)
+        );
     }
 
     // --- Audio Instructions ---
@@ -1833,18 +1862,196 @@ public class VirtualCpu {
 
     public int[] getFramebuffer() { return framebuffer; }
     public boolean isFbDirty() { return fbDirty; }
-    public void setFbDirty(boolean dirty) { this.fbDirty = dirty; }
+
+    public void setFbDirty(boolean dirty) {
+        synchronized (fbLock) {
+            if (dirty) {
+                markFullDirtyLocked();
+            } else {
+                clearPendingDisplayDeltaLocked();
+            }
+        }
+    }
+
     public int getDisplayMode() { return displayMode; }
+
     public void setDisplayMode(int mode) {
-        if (this.displayMode != mode) {
+        synchronized (fbLock) {
+            if (this.displayMode != mode) {
+                this.displayMode = mode;
+                markFullDirtyLocked();
+            }
+        }
+    }
+
+    public void applyClientFullFramebuffer(int mode, int[] pixels) {
+        synchronized (fbLock) {
             this.displayMode = mode;
-            markFbDirty();
+            if (mode == 1 && pixels != null && pixels.length == framebuffer.length) {
+                System.arraycopy(pixels, 0, framebuffer, 0, framebuffer.length);
+            }
+            markFullDirtyLocked();
+        }
+    }
+
+    public void applyClientDisplayDelta(
+            int mode,
+            ScrollCommand scroll,
+            List<DirtyRect> rects,
+            List<int[]> rectPixels
+    ) {
+        synchronized (fbLock) {
+            this.displayMode = mode;
+            if (scroll != null) {
+                applyScrollToBuffer(
+                        framebuffer,
+                        scroll.x(), scroll.y(), scroll.w(), scroll.h(),
+                        scroll.dx(), scroll.dy(), scroll.fillColor()
+                );
+            }
+            if (rects != null && rectPixels != null) {
+                int count = Math.min(rects.size(), rectPixels.size());
+                for (int i = 0; i < count; i++) {
+                    DirtyRect r = rects.get(i);
+                    int[] block = rectPixels.get(i);
+                    if (r.x() < 0 || r.y() < 0 || r.w() <= 0 || r.h() <= 0
+                            || r.x() + r.w() > FB_WIDTH || r.y() + r.h() > FB_HEIGHT
+                            || block == null || block.length < r.w() * r.h()) {
+                        continue;
+                    }
+                    for (int row = 0; row < r.h(); row++) {
+                        System.arraycopy(block, row * r.w(), framebuffer, (r.y() + row) * FB_WIDTH + r.x(), r.w());
+                    }
+                }
+            }
+            this.fbDirty = true;
         }
     }
 
     public int[] snapshotActiveFramebufferForSave() {
         synchronized (fbLock) {
             return framebuffer.clone();
+        }
+    }
+
+    public void clearPendingDisplayDelta() {
+        synchronized (fbLock) {
+            this.fbDirty = false;
+            this.fbFullDirty = false;
+            this.fbHasScroll = false;
+            this.fbDirtyRects.clear();
+        }
+    }
+
+    public DisplaySnapshot consumeDisplayDelta(boolean includeFullPixels) {
+        synchronized (fbLock) {
+            if (!fbDirty && !fbFullDirty && !fbHasScroll && fbDirtyRects.isEmpty()) {
+                return null;
+            }
+            int mode = this.displayMode;
+            if (mode != 1) {
+                clearPendingDisplayDeltaLocked();
+                return new DisplaySnapshot(mode, true, null, List.of(), new int[0], List.of());
+            }
+            if (fbFullDirty) {
+                int[] full = framebuffer.clone();
+                clearPendingDisplayDeltaLocked();
+                return new DisplaySnapshot(mode, true, null, List.of(), full, List.of());
+            }
+            ScrollCommand scroll = fbHasScroll
+                    ? new ScrollCommand(scrollX, scrollY, scrollW, scrollH, scrollDx, scrollDy, scrollFillColor)
+                    : null;
+            List<DirtyRect> rects = List.copyOf(fbDirtyRects);
+            List<int[]> rectPixels = new ArrayList<>(rects.size());
+            for (DirtyRect r : rects) {
+                int[] block = new int[r.w() * r.h()];
+                for (int row = 0; row < r.h(); row++) {
+                    System.arraycopy(framebuffer, (r.y() + row) * FB_WIDTH + r.x(), block, row * r.w(), r.w());
+                }
+                rectPixels.add(block);
+            }
+            int[] full = includeFullPixels ? framebuffer.clone() : null;
+            clearPendingDisplayDeltaLocked();
+            return new DisplaySnapshot(mode, false, scroll, rects, full, rectPixels);
+        }
+    }
+
+    private void clearPendingDisplayDeltaLocked() {
+        this.fbDirty = false;
+        this.fbFullDirty = false;
+        this.fbHasScroll = false;
+        this.fbDirtyRects.clear();
+    }
+
+    private void markFullDirtyLocked() {
+        this.fbDirty = true;
+        this.fbFullDirty = true;
+        this.fbHasScroll = false;
+        this.fbDirtyRects.clear();
+    }
+
+    public static void applyScrollToBuffer(int[] buffer, int vx0, int vy0, int vw, int vh, int dx, int dy, int fillColor) {
+        int cx0 = Math.max(0, vx0);
+        int cy0 = Math.max(0, vy0);
+        int cx1 = (int) Math.min(FB_WIDTH, (long) vx0 + vw);
+        int cy1 = (int) Math.min(FB_HEIGHT, (long) vy0 + vh);
+        int cw = cx1 - cx0;
+        int ch = cy1 - cy0;
+        if (cw <= 0 || ch <= 0 || (dx == 0 && dy == 0)) {
+            return;
+        }
+        if ((fillColor & 0xFF000000) == 0) {
+            fillColor |= 0xFF000000;
+        }
+        if (Math.abs((long) dx) >= cw || Math.abs((long) dy) >= ch) {
+            for (int y = cy0; y < cy1; y++) {
+                int rowOff = y * FB_WIDTH;
+                Arrays.fill(buffer, rowOff + cx0, rowOff + cx1, fillColor);
+            }
+            return;
+        }
+
+        int dstX0 = cx0 + Math.max(0, dx);
+        int dstX1 = cx1 + Math.min(0, dx);
+        int dstY0 = cy0 + Math.max(0, dy);
+        int dstY1 = cy1 + Math.min(0, dy);
+        int copyW = dstX1 - dstX0;
+        int srcX0 = dstX0 - dx;
+
+        if (dy > 0) {
+            for (int ty = dstY1 - 1; ty >= dstY0; ty--) {
+                int sy = ty - dy;
+                System.arraycopy(buffer, sy * FB_WIDTH + srcX0, buffer, ty * FB_WIDTH + dstX0, copyW);
+            }
+        } else {
+            for (int ty = dstY0; ty < dstY1; ty++) {
+                int sy = ty - dy;
+                System.arraycopy(buffer, sy * FB_WIDTH + srcX0, buffer, ty * FB_WIDTH + dstX0, copyW);
+            }
+        }
+
+        if (dy > 0) {
+            for (int y = cy0; y < dstY0; y++) {
+                int rowOff = y * FB_WIDTH;
+                Arrays.fill(buffer, rowOff + cx0, rowOff + cx1, fillColor);
+            }
+        } else if (dy < 0) {
+            for (int y = dstY1; y < cy1; y++) {
+                int rowOff = y * FB_WIDTH;
+                Arrays.fill(buffer, rowOff + cx0, rowOff + cx1, fillColor);
+            }
+        }
+
+        if (dx > 0) {
+            for (int y = dstY0; y < dstY1; y++) {
+                int rowOff = y * FB_WIDTH;
+                Arrays.fill(buffer, rowOff + cx0, rowOff + dstX0, fillColor);
+            }
+        } else if (dx < 0) {
+            for (int y = dstY0; y < dstY1; y++) {
+                int rowOff = y * FB_WIDTH;
+                Arrays.fill(buffer, rowOff + dstX1, rowOff + cx1, fillColor);
+            }
         }
     }
 
@@ -2010,85 +2217,6 @@ public class VirtualCpu {
         }
     }
 
-    public static int parseCharLiteral(String s) {
-        if (s == null || s.isEmpty()) return 0;
-        if (s.startsWith("\\") && s.length() >= 2) {
-            char esc = s.charAt(1);
-            return switch (esc) {
-                case 'n' -> 10;
-                case 't' -> 9;
-                case 'r' -> 13;
-                case '0' -> 0;
-                case '\\' -> 92;
-                case '\'' -> 39;
-                case '\"' -> 34;
-                case 'x', 'X' -> {
-                    if (s.length() >= 4) {
-                        try {
-                            yield Integer.parseInt(s.substring(2, 4), 16);
-                        } catch (NumberFormatException ignored) {}
-                    }
-                    yield s.charAt(1);
-                }
-                case 'u', 'U' -> {
-                    if (s.length() >= 6) {
-                        try {
-                            yield Integer.parseInt(s.substring(2, 6), 16);
-                        } catch (NumberFormatException ignored) {}
-                    }
-                    yield s.charAt(1);
-                }
-                default -> esc;
-            };
-        }
-        return s.codePointAt(0);
-    }
-
-    public static boolean isMatchingOuterParentheses(String s) {
-        if (!s.startsWith("(") || !s.endsWith(")")) return false;
-        int depth = 0;
-        for (int i = 0; i < s.length() - 1; i++) {
-            char c = s.charAt(i);
-            if (c == '(') depth++;
-            else if (c == ')') {
-                depth--;
-                if (depth == 0) return false;
-            }
-        }
-        return depth == 1;
-    }
-
-    public static String[] splitArgs(String args, int limit) {
-        if (args == null) return new String[0];
-        List<String> list = new ArrayList<>();
-        int parenDepth = 0;
-        int bracketDepth = 0;
-        boolean inQuotes = false;
-        char quoteChar = 0;
-        int start = 0;
-        for (int i = 0; i < args.length(); i++) {
-            char c = args.charAt(i);
-            if ((c == '\"' || c == '\'') && (i == 0 || args.charAt(i - 1) != '\\')) {
-                if (inQuotes && c == quoteChar) inQuotes = false;
-                else if (!inQuotes) { inQuotes = true; quoteChar = c; }
-            }
-            if (inQuotes) continue;
-            if (c == '(') parenDepth++;
-            else if (c == ')') parenDepth--;
-            else if (c == '[') bracketDepth++;
-            else if (c == ']') bracketDepth--;
-            else if (c == ',' && parenDepth == 0 && bracketDepth == 0) {
-                if (limit > 0 && list.size() == limit - 1) {
-                    break;
-                }
-                list.add(args.substring(start, i));
-                start = i + 1;
-            }
-        }
-        list.add(args.substring(start));
-        return list.toArray(new String[0]);
-    }
-
     private void updateFlags(int val) {
         flagZ = (val == 0);
         flagS = (val < 0);
@@ -2195,20 +2323,6 @@ public class VirtualCpu {
         networkPort.reset();
         peripheralBus.reset();
         applyBinaryImage(scbcBytes);
-    }
-
-    public void loadProgramImage(List<String> lines) {
-        if (lines == null || lines.isEmpty()) {
-            loadBinaryImage(new byte[0]);
-            return;
-        }
-        var assembled = games.jvrcruz.siliconcraft.compiler.Assembler.assemble(lines);
-        if (!assembled.success()) {
-            loadBinaryImage(new byte[0]);
-            this.pendingAssemblyError = String.join("; ", assembled.errors());
-            return;
-        }
-        loadBinaryImage(assembled.bytecode());
     }
 
     private static final int SPARSE_RAM_MAGIC = -1; // 0xFFFFFFFF distinguishes sparse format from legacy positive length
@@ -2479,17 +2593,40 @@ public class VirtualCpu {
         return this.driveBinaries.getOrDefault(drive, new byte[0]);
     }
 
-    public void setDriveProgram(int drive, List<String> lines) {
-        if (lines != null && !lines.isEmpty()) {
-            var assembled = games.jvrcruz.siliconcraft.compiler.Assembler.assemble(lines);
-            if (assembled.success() && assembled.bytecode().length > 0) {
-                this.driveBinaries.put(drive, assembled.bytecode());
-            } else {
-                this.driveBinaries.remove(drive);
-            }
+    private static byte[] sanitizeRomfs(byte[] romfs) {
+        return romfs == null || romfs.length == 0 ? new byte[0] : Arrays.copyOf(romfs, romfs.length);
+    }
+
+    public void setBiosRomfs(byte[] romfs) {
+        this.biosRomfs = sanitizeRomfs(romfs);
+    }
+
+    public byte[] getBiosRomfs() {
+        return biosRomfs;
+    }
+
+    public byte[] getActiveRomfs() {
+        return activeRomfs;
+    }
+
+    public void setActiveRomfs(byte[] romfs) {
+        this.activeRomfs = sanitizeRomfs(romfs);
+    }
+
+    public void setDriveRomfs(int drive, byte[] romfs) {
+        if (romfs != null && romfs.length > 0) {
+            this.driveRomfs.put(drive, Arrays.copyOf(romfs, romfs.length));
         } else {
-            this.driveBinaries.remove(drive);
+            this.driveRomfs.remove(drive);
         }
+    }
+
+    public byte[] getDriveRomfs(int drive) {
+        return this.driveRomfs.getOrDefault(drive, new byte[0]);
+    }
+
+    public Map<Integer, byte[]> getAllDriveRomfs() {
+        return Collections.unmodifiableMap(driveRomfs);
     }
 
     // --- JIT Runtime Helpers (invoked by ASM-generated CpuJitCompiler classes) ---
@@ -2640,15 +2777,23 @@ public class VirtualCpu {
     }
 
     void jitFbMode(int mode) {
-        displayMode = mode;
-        markFbDirty();
+        synchronized (fbLock) {
+            if (this.displayMode != mode) {
+                this.displayMode = mode;
+                markFullDirtyLocked();
+            } else {
+                this.fbDirty = true;
+            }
+        }
     }
 
     void jitFbSet(int x, int y, int color) {
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
-        if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
-            framebuffer[y * FB_WIDTH + x] = color;
-            markFbDirty();
+        synchronized (fbLock) {
+            if (x >= clipX0 && x < clipX1 && y >= clipY0 && y < clipY1) {
+                framebuffer[y * FB_WIDTH + x] = color;
+                recordDirtyRectLocked(x, y, 1, 1);
+            }
         }
     }
 
@@ -2663,26 +2808,26 @@ public class VirtualCpu {
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
         synchronized (fbLock) {
             Arrays.fill(framebuffer, color);
+            markFullDirtyLocked();
         }
-        markFbDirty();
     }
 
     void jitFbRect(int rx, int ry, int rw, int rh, int color) {
+        if (rw <= 0 || rh <= 0) return;
         if ((color & 0xFF000000) == 0) color |= 0xFF000000;
 
-        int xStart = Math.max(0, rx);
-        int xEnd = Math.min(FB_WIDTH, rx + rw);
-        int yStart = Math.max(0, ry);
-        int yEnd = Math.min(FB_HEIGHT, ry + rh);
-
-        if (xEnd > xStart && yEnd > yStart) {
-            synchronized (fbLock) {
+        synchronized (fbLock) {
+            int xStart = Math.max(clipX0, rx);
+            int xEnd = (int) Math.min(clipX1, (long) rx + rw);
+            int yStart = Math.max(clipY0, ry);
+            int yEnd = (int) Math.min(clipY1, (long) ry + rh);
+            if (xEnd > xStart && yEnd > yStart) {
                 for (int y = yStart; y < yEnd; y++) {
                     int rowOffset = y * FB_WIDTH;
                     Arrays.fill(framebuffer, rowOffset + xStart, rowOffset + xEnd, color);
                 }
+                recordDirtyRectLocked(xStart, yStart, xEnd - xStart, yEnd - yStart);
             }
-            markFbDirty();
         }
     }
 
@@ -2703,6 +2848,10 @@ public class VirtualCpu {
         long firstStep = Math.max(0, majorDirection > 0 ? -majorStart : majorStart - majorLimit);
         long lastStep = Math.min(majorLength, majorDirection > 0 ? majorLimit - majorStart : majorStart);
         synchronized (fbLock) {
+            int minX = FB_WIDTH;
+            int minY = FB_HEIGHT;
+            int maxX = -1;
+            int maxY = -1;
             for (long step = firstStep; step <= lastStep; step++) {
                 long minorStep = majorLength == 0 ? 0
                         : Long.divideUnsigned(step * minorLength + (majorLength - 1) / 2, majorLength);
@@ -2710,37 +2859,370 @@ public class VirtualCpu {
                 long minor = minorStart + minorStep * minorDirection;
                 long x = xMajor ? major : minor;
                 long y = xMajor ? minor : major;
-                if (x >= 0 && x < FB_WIDTH && y >= 0 && y < FB_HEIGHT) {
-                    framebuffer[(int) y * FB_WIDTH + (int) x] = color;
+                if (x >= clipX0 && x < clipX1 && y >= clipY0 && y < clipY1) {
+                    int ix = (int) x;
+                    int iy = (int) y;
+                    framebuffer[iy * FB_WIDTH + ix] = color;
+                    if (ix < minX) minX = ix;
+                    if (ix > maxX) maxX = ix;
+                    if (iy < minY) minY = iy;
+                    if (iy > maxY) maxY = iy;
                 }
             }
+            if (maxX >= minX && maxY >= minY) {
+                recordDirtyRectLocked(minX, minY, maxX - minX + 1, maxY - minY + 1);
+            }
         }
-        markFbDirty();
     }
 
     void jitFbLit(int dx, int dy, int ramSrc, int bw, int bh) {
+        if (bw <= 0 || bh <= 0) return;
         synchronized (fbLock) {
-            for (int py = 0; py < bh; py++) {
-                int targetY = dy + py;
-                if (targetY < 0 || targetY >= FB_HEIGHT) continue;
-                for (int px = 0; px < bw; px++) {
-                    int targetX = dx + px;
-                    if (targetX < 0 || targetX >= FB_WIDTH) continue;
-                    int ramIndex = ramSrc + py * bw + px;
-                    if (ramIndex >= 0 && ramIndex < ram.length) {
-                        int c = ram[ramIndex];
+            int x0 = Math.max(clipX0, dx);
+            int x1 = (int) Math.min(clipX1, (long) dx + bw);
+            int y0 = Math.max(clipY0, dy);
+            int y1 = (int) Math.min(clipY1, (long) dy + bh);
+            if (x1 <= x0 || y1 <= y0) return;
+            int[] ramRef = this.ram;
+            int ramLen = ramRef.length;
+            for (int targetY = y0; targetY < y1; targetY++) {
+                int py = targetY - dy;
+                long rowBase = (long) ramSrc + (long) py * bw - dx;
+                int fbRow = targetY * FB_WIDTH;
+                for (int targetX = x0; targetX < x1; targetX++) {
+                    long ramIndex = rowBase + targetX;
+                    if (ramIndex >= 0 && ramIndex < ramLen) {
+                        int c = ramRef[(int) ramIndex];
                         if ((c & 0xFF000000) == 0) c |= 0xFF000000;
-                        framebuffer[targetY * FB_WIDTH + targetX] = c;
+                        framebuffer[fbRow + targetX] = c;
                     }
                 }
             }
+            recordDirtyRectLocked(x0, y0, x1 - x0, y1 - y0);
         }
-        markFbDirty();
+    }
+
+    void jitFbResetClip() {
+        synchronized (fbLock) {
+            this.clipX0 = 0;
+            this.clipY0 = 0;
+            this.clipX1 = FB_WIDTH;
+            this.clipY1 = FB_HEIGHT;
+        }
+    }
+
+    void jitFbClip(int x, int y, int w, int h) {
+        synchronized (fbLock) {
+            if (w <= 0 || h <= 0) {
+                this.clipX0 = 0;
+                this.clipY0 = 0;
+                this.clipX1 = 0;
+                this.clipY1 = 0;
+                return;
+            }
+            int x0 = Math.max(0, Math.min(FB_WIDTH, x));
+            int y0 = Math.max(0, Math.min(FB_HEIGHT, y));
+            int x1 = (int) Math.max(x0, Math.min(FB_WIDTH, (long) x + w));
+            int y1 = (int) Math.max(y0, Math.min(FB_HEIGHT, (long) y + h));
+            this.clipX0 = x0;
+            this.clipY0 = y0;
+            this.clipX1 = x1;
+            this.clipY1 = y1;
+        }
+    }
+
+    void jitFbScrollDefault(int x, int y, int w, int h, int dx, int dy) {
+        jitFbScroll(x, y, w, h, dx, dy, 0xFF000000);
+    }
+
+    void jitFbScroll(int rx, int ry, int rw, int rh, int dx, int dy, int fillColor) {
+        if (rw <= 0 || rh <= 0 || (dx == 0 && dy == 0)) return;
+        if ((fillColor & 0xFF000000) == 0) fillColor |= 0xFF000000;
+
+        synchronized (fbLock) {
+            int vx0 = Math.max(clipX0, rx);
+            int vy0 = Math.max(clipY0, ry);
+            int vx1 = (int) Math.min(clipX1, (long) rx + rw);
+            int vy1 = (int) Math.min(clipY1, (long) ry + rh);
+            int vw = vx1 - vx0;
+            int vh = vy1 - vy0;
+            if (vw <= 0 || vh <= 0) return;
+
+            applyScrollToBuffer(framebuffer, vx0, vy0, vw, vh, dx, dy, fillColor);
+            recordScrollLocked(vx0, vy0, vw, vh, dx, dy, fillColor);
+        }
+    }
+
+    void jitFbCopyRect(int srcX, int srcY, int w, int h, int dstX, int dstY) {
+        if (w <= 0 || h <= 0) return;
+        synchronized (fbLock) {
+            long offX = (long) srcX - dstX;
+            long offY = (long) srcY - dstY;
+            long txStart = Math.max(clipX0, Math.max(dstX, -offX));
+            long txEnd = Math.min(clipX1, Math.min((long) dstX + w, (long) FB_WIDTH - offX));
+            long tyStart = Math.max(clipY0, Math.max(dstY, -offY));
+            long tyEnd = Math.min(clipY1, Math.min((long) dstY + h, (long) FB_HEIGHT - offY));
+            if (txEnd <= txStart || tyEnd <= tyStart) return;
+
+            int x0 = (int) txStart;
+            int x1 = (int) txEnd;
+            int y0 = (int) tyStart;
+            int y1 = (int) tyEnd;
+            int cw = x1 - x0;
+            int ch = y1 - y0;
+            int ox = (int) offX;
+            int oy = (int) offY;
+
+            if (oy < 0) {
+                for (int ty = y1 - 1; ty >= y0; ty--) {
+                    System.arraycopy(framebuffer, (ty + oy) * FB_WIDTH + x0 + ox, framebuffer, ty * FB_WIDTH + x0, cw);
+                }
+            } else {
+                for (int ty = y0; ty < y1; ty++) {
+                    System.arraycopy(framebuffer, (ty + oy) * FB_WIDTH + x0 + ox, framebuffer, ty * FB_WIDTH + x0, cw);
+                }
+            }
+            recordDirtyRectLocked(x0, y0, cw, ch);
+        }
+    }
+
+    void jitFbLitEx(int dstX, int dstY, int dstW, int dstH, int ramSrc, int srcStride, int srcX, int srcY, int srcW, int srcH, int flags) {
+        if (dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0 || srcStride <= 0) return;
+        boolean flipX = (flags & 1) != 0;
+        boolean flipY = (flags & 2) != 0;
+        boolean opaque = (flags & 4) != 0;
+
+        synchronized (fbLock) {
+            int drawX0 = Math.max(clipX0, dstX);
+            int drawX1 = (int) Math.min(clipX1, (long) dstX + dstW);
+            int drawY0 = Math.max(clipY0, dstY);
+            int drawY1 = (int) Math.min(clipY1, (long) dstY + dstH);
+            if (drawX1 <= drawX0 || drawY1 <= drawY0) return;
+
+            int[] ramRef = this.ram;
+            int ramLen = ramRef.length;
+            for (int ty = drawY0; ty < drawY1; ty++) {
+                int relY = ty - dstY;
+                int syOff = (int) (((long) relY * srcH) / dstH);
+                if (flipY) syOff = srcH - 1 - syOff;
+                long sy = (long) srcY + syOff;
+                if (sy < 0) continue;
+                long rowAddr = (long) ramSrc + sy * srcStride;
+                int fbRow = ty * FB_WIDTH;
+
+                for (int tx = drawX0; tx < drawX1; tx++) {
+                    int relX = tx - dstX;
+                    int sxOff = (int) (((long) relX * srcW) / dstW);
+                    if (flipX) sxOff = srcW - 1 - sxOff;
+                    long sx = (long) srcX + sxOff;
+                    if (sx < 0 || sx >= srcStride) continue;
+                    long ramIdx = rowAddr + sx;
+                    if (ramIdx >= 0 && ramIdx < ramLen) {
+                        int c = ramRef[(int) ramIdx];
+                        if (opaque) {
+                            if ((c & 0xFF000000) == 0) c |= 0xFF000000;
+                            framebuffer[fbRow + tx] = c;
+                        } else {
+                            int alpha = (c >>> 24) & 0xFF;
+                            if (alpha == 0) continue;
+                            if (alpha == 255) {
+                                framebuffer[fbRow + tx] = c;
+                            } else {
+                                framebuffer[fbRow + tx] = blendArgb(c, framebuffer[fbRow + tx], alpha);
+                            }
+                        }
+                    }
+                }
+            }
+            recordDirtyRectLocked(drawX0, drawY0, drawX1 - drawX0, drawY1 - drawY0);
+        }
+    }
+
+    private static int blendArgb(int src, int dst, int a) {
+        int invA = 255 - a;
+        int sr = (src >>> 16) & 0xFF;
+        int sg = (src >>> 8) & 0xFF;
+        int sb = src & 0xFF;
+        int dr = (dst >>> 16) & 0xFF;
+        int dg = (dst >>> 8) & 0xFF;
+        int db = dst & 0xFF;
+        int r = (sr * a + dr * invA + 127) / 255;
+        int g = (sg * a + dg * invA + 127) / 255;
+        int b = (sb * a + db * invA + 127) / 255;
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    private void recordDirtyRectLocked(int rx, int ry, int rw, int rh) {
+        int x0 = Math.max(0, rx);
+        int y0 = Math.max(0, ry);
+        int x1 = (int) Math.min(FB_WIDTH, (long) rx + rw);
+        int y1 = (int) Math.min(FB_HEIGHT, (long) ry + rh);
+        if (x1 <= x0 || y1 <= y0) return;
+
+        fbDirty = true;
+        if (fbFullDirty) return;
+
+        int nx = x0;
+        int ny = y0;
+        int nw = x1 - x0;
+        int nh = y1 - y0;
+        boolean merged;
+        do {
+            merged = false;
+            for (int i = 0; i < fbDirtyRects.size(); i++) {
+                DirtyRect r = fbDirtyRects.get(i);
+                int ux0 = Math.min(nx, r.x());
+                int uy0 = Math.min(ny, r.y());
+                int ux1 = Math.max(nx + nw, r.x2());
+                int uy1 = Math.max(ny + nh, r.y2());
+                long uArea = (long) (ux1 - ux0) * (uy1 - uy0);
+                long sumArea = (long) nw * nh + r.area();
+                boolean touches = nx <= r.x2() && nx + nw >= r.x() && ny <= r.y2() && ny + nh >= r.y();
+                if ((touches && uArea <= sumArea + 256L) || uArea <= sumArea) {
+                    fbDirtyRects.remove(i);
+                    nx = ux0;
+                    ny = uy0;
+                    nw = ux1 - ux0;
+                    nh = uy1 - uy0;
+                    merged = true;
+                    break;
+                }
+            }
+        } while (merged);
+
+        fbDirtyRects.add(new DirtyRect(nx, ny, nw, nh));
+        while (fbDirtyRects.size() > MAX_DIRTY_RECTS) {
+            int bestI = 0;
+            int bestJ = 1;
+            long bestWaste = Long.MAX_VALUE;
+            for (int i = 0; i < fbDirtyRects.size(); i++) {
+                DirtyRect a = fbDirtyRects.get(i);
+                for (int j = i + 1; j < fbDirtyRects.size(); j++) {
+                    DirtyRect b = fbDirtyRects.get(j);
+                    int ux0 = Math.min(a.x(), b.x());
+                    int uy0 = Math.min(a.y(), b.y());
+                    int ux1 = Math.max(a.x2(), b.x2());
+                    int uy1 = Math.max(a.y2(), b.y2());
+                    long waste = (long) (ux1 - ux0) * (uy1 - uy0) - (a.area() + b.area());
+                    if (waste < bestWaste) {
+                        bestWaste = waste;
+                        bestI = i;
+                        bestJ = j;
+                    }
+                }
+            }
+            DirtyRect a = fbDirtyRects.get(bestI);
+            DirtyRect b = fbDirtyRects.get(bestJ);
+            fbDirtyRects.remove(bestJ);
+            fbDirtyRects.remove(bestI);
+            int ux0 = Math.min(a.x(), b.x());
+            int uy0 = Math.min(a.y(), b.y());
+            int ux1 = Math.max(a.x2(), b.x2());
+            int uy1 = Math.max(a.y2(), b.y2());
+            fbDirtyRects.add(new DirtyRect(ux0, uy0, ux1 - ux0, uy1 - uy0));
+        }
+
+        long totalArea = 0;
+        for (DirtyRect r : fbDirtyRects) {
+            totalArea += r.area();
+        }
+        if (totalArea >= FULL_FRAME_AREA_THRESHOLD) {
+            markFullDirtyLocked();
+        }
+    }
+
+    private void recordScrollLocked(int vx0, int vy0, int vw, int vh, int dx, int dy, int fillColor) {
+        fbDirty = true;
+        if (fbFullDirty) return;
+
+        int vx1 = vx0 + vw;
+        int vy1 = vy0 + vh;
+
+        if (fbHasScroll) {
+            if (scrollX != vx0 || scrollY != vy0 || scrollW != vw || scrollH != vh) {
+                markFullDirtyLocked();
+                return;
+            }
+            long newDx = (long) scrollDx + dx;
+            long newDy = (long) scrollDy + dy;
+            if (Math.abs(newDx) >= vw || Math.abs(newDy) >= vh) {
+                fbHasScroll = false;
+                fbDirtyRects.clear();
+                recordDirtyRectLocked(vx0, vy0, vw, vh);
+                return;
+            }
+            if (scrollFillColor != fillColor) {
+                if (scrollDx > 0) {
+                    recordDirtyRectLocked(vx0, vy0, Math.min(vw, scrollDx), vh);
+                } else if (scrollDx < 0) {
+                    int sx = Math.max(vx0, vx1 + scrollDx);
+                    recordDirtyRectLocked(sx, vy0, vx1 - sx, vh);
+                }
+                if (scrollDy > 0) {
+                    recordDirtyRectLocked(vx0, vy0, vw, Math.min(vh, scrollDy));
+                } else if (scrollDy < 0) {
+                    int sy = Math.max(vy0, vy1 + scrollDy);
+                    recordDirtyRectLocked(vx0, sy, vw, vy1 - sy);
+                }
+                scrollFillColor = fillColor;
+                if (fbFullDirty) return;
+            }
+            shiftDirtyRectsForScrollLocked(vx0, vy0, vx1, vy1, dx, dy);
+            scrollDx = (int) newDx;
+            scrollDy = (int) newDy;
+        } else {
+            shiftDirtyRectsForScrollLocked(vx0, vy0, vx1, vy1, dx, dy);
+            fbHasScroll = true;
+            scrollX = vx0;
+            scrollY = vy0;
+            scrollW = vw;
+            scrollH = vh;
+            scrollDx = dx;
+            scrollDy = dy;
+            scrollFillColor = fillColor;
+        }
+    }
+
+    private void shiftDirtyRectsForScrollLocked(int vx0, int vy0, int vx1, int vy1, int dx, int dy) {
+        if (fbDirtyRects.isEmpty()) return;
+        List<DirtyRect> prev = new ArrayList<>(fbDirtyRects);
+        fbDirtyRects.clear();
+        for (DirtyRect r : prev) {
+            int rx0 = r.x();
+            int ry0 = r.y();
+            int rx1 = r.x2();
+            int ry1 = r.y2();
+            int ix0 = Math.max(rx0, vx0);
+            int iy0 = Math.max(ry0, vy0);
+            int ix1 = Math.min(rx1, vx1);
+            int iy1 = Math.min(ry1, vy1);
+            if (ix1 <= ix0 || iy1 <= iy0) {
+                recordDirtyRectLocked(rx0, ry0, r.w(), r.h());
+                continue;
+            }
+            int sx0 = Math.max(vx0, ix0 + dx);
+            int sy0 = Math.max(vy0, iy0 + dy);
+            int sx1 = Math.min(vx1, ix1 + dx);
+            int sy1 = Math.min(vy1, iy1 + dy);
+            if (sx1 > sx0 && sy1 > sy0) {
+                recordDirtyRectLocked(sx0, sy0, sx1 - sx0, sy1 - sy0);
+            }
+            if (ry0 < vy0) recordDirtyRectLocked(rx0, ry0, rx1 - rx0, vy0 - ry0);
+            if (ry1 > vy1) recordDirtyRectLocked(rx0, vy1, rx1 - rx0, ry1 - vy1);
+            if (rx0 < vx0) recordDirtyRectLocked(rx0, iy0, vx0 - rx0, iy1 - iy0);
+            if (rx1 > vx1) recordDirtyRectLocked(vx1, iy0, rx1 - vx1, iy1 - iy0);
+        }
     }
 
     void jitFbSwap() {
-        displayMode = 1;
-        markFbDirty();
+        synchronized (fbLock) {
+            if (this.displayMode != 1) {
+                this.displayMode = 1;
+                markFullDirtyLocked();
+            } else {
+                this.fbDirty = true;
+            }
+        }
     }
 
     synchronized void jitAPushVal(int rawSample) {
@@ -2798,6 +3280,64 @@ public class VirtualCpu {
 
     synchronized void jitAPlay() {
         audioTriggered = true;
+    }
+
+    private void execRSize(long word) {
+        requireOperands(word, 1, "RSIZE requires dest");
+        int size = jitRSizeVal();
+        writeOperand(word, 0, size);
+    }
+
+    private void execRRead(long word) {
+        requireOperands(word, 2, "RREAD requires dest, offset");
+        int val = jitRReadVal(readOperand(word, 1));
+        writeOperand(word, 0, val);
+    }
+
+    private void execRBlkr(long word) {
+        requireOperands(word, 3, "RBLKR requires ram_dest, offset, count");
+        jitRBlkrVal(readOperand(word, 0), readOperand(word, 1), readOperand(word, 2));
+    }
+
+    int jitRSizeVal() {
+        int sz = activeRomfs != null ? activeRomfs.length : 0;
+        flagZ = (sz == 0);
+        flagS = false;
+        return sz;
+    }
+
+    int jitRReadVal(int offset) {
+        byte[] romfs = activeRomfs;
+        if (romfs != null && offset >= 0 && offset < romfs.length) {
+            int val = Byte.toUnsignedInt(romfs[offset]);
+            flagZ = (val == 0);
+            flagS = false;
+            return val;
+        }
+        flagZ = true;
+        flagS = true;
+        return 0;
+    }
+
+    void jitRBlkrVal(int ramAddress, int romfsOffset, int count) {
+        byte[] romfs = activeRomfs;
+        int cap = romfs != null ? romfs.length : 0;
+        int[] ramRef = this.ram;
+        long startOff = Math.max(0L, Math.max(-(long) romfsOffset, -(long) ramAddress));
+        long endOff = Math.min((long) count, Math.min((long) cap - romfsOffset, (long) ramRef.length - ramAddress));
+        if (startOff >= endOff || cap == 0 || romfs == null) {
+            flagZ = true;
+            flagS = count < 0 || (count > 0 && (cap == 0 || romfsOffset < 0 || romfsOffset >= cap || ramAddress < 0 || ramAddress >= ramRef.length));
+            return;
+        }
+        int n = (int) (endOff - startOff);
+        int rBase = (int) (ramAddress + startOff);
+        int fBase = (int) (romfsOffset + startOff);
+        for (int i = 0; i < n; i++) {
+            ramRef[rBase + i] = Byte.toUnsignedInt(romfs[fBase + i]);
+        }
+        flagZ = false;
+        flagS = false;
     }
 
     void jitExecComplex(long word, int currentPc) {

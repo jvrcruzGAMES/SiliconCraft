@@ -368,6 +368,7 @@ public class ComputerScreen extends AbstractContainerScreen<ComputerMenu> {
         super.onClose();
         displayRenderer.close();
         if (menu != null && menu.getBlockEntity() != null) {
+            menu.getBlockEntity().getClientFramebufferSync().reset();
             ComputerAudioPlayer.stopScreenAudio(menu.getBlockEntity().getBlockPos());
         }
     }

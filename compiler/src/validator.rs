@@ -9,10 +9,12 @@ pub const ALL_INSTRUCTIONS: &[&str] = &[
     "ADD", "SUB", "MUL", "DIV", "MOD", "INC", "DEC", "CMP", "AND", "OR", "XOR", "NOT", "SHL", "SHR",
     // I/O & System / BIOS
     "OUT", "OUTC", "OUTH", "CLS", "SLEEP", "TIME", "RAND", "INPAD", "INAXIS",
-    // Storage (multi-drive)
+    // Storage (multi-drive & read-only ROMFS)
     "SSIZE", "SREAD", "SWRITE", "SBLKR", "SBLKW", "SCOUNT", "SSEL", "SDRV", "SEXEC",
+    "RSIZE", "RREAD", "RBLKR",
     // Framebuffer / Graphics
     "FBMODE", "FBSET", "FBGET", "FBCLR", "FBRECT", "FBLINE", "FBLIT", "FBSWAP", "FBWIDTH", "FBHEIGHT",
+    "FBSCROLL", "FBCOPY_RECT", "FBCLIP", "FBLITX",
     // Audio Buffer & Sound
     "APUSH", "ABUFW", "ACLR", "ASTAT", "ATONE", "APLAY",
     // Adjacent peripherals

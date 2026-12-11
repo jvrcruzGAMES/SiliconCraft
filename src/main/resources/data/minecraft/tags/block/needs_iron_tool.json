@@ -9,9 +9,6 @@
     "siliconcraft:project_manager",
     "siliconcraft:soc_manufacturer",
     "siliconcraft:computer_case",
-    "siliconcraft:computer",
-    "siliconcraft:assembly_writer",
-    "siliconcraft:code_compiler",
-    "siliconcraft:project_compiler"
+    "siliconcraft:computer"
   ]
 }

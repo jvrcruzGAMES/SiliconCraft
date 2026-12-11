@@ -56,13 +56,15 @@ public class ProgrammerScreen extends BaseMachineScreen<ProgrammerMenu> {
         burnButton = Button.builder(Component.literal("⚡ Write"), b -> {
             if (selectedProgram != null && selectedProgram.bytecode().length > 0) {
                 if (games.jvrcruz.siliconcraft.network.LargePayloadCodec.compressByteArray(selectedProgram.bytecode()).length
+                        + games.jvrcruz.siliconcraft.network.LargePayloadCodec.compressByteArray(selectedProgram.romfs()).length
                         > games.jvrcruz.siliconcraft.network.LargePayloadCodec.MAX_WIRE_BYTES - 1024) {
                     statusText = "Program too large!";
                     return;
                 }
                 PacketDistributor.sendToServer(new ProgrammerPacket(
                         menu.getBlockEntity().getBlockPos(),
-                        selectedProgram.bytecode()
+                        selectedProgram.bytecode(),
+                        selectedProgram.romfs()
                 ));
                 statusText = "Programmed " + selectedProgram.name();
             }
@@ -219,7 +221,7 @@ public class ProgrammerScreen extends BaseMachineScreen<ProgrammerMenu> {
         if (progs.isEmpty()) {
             guiGraphics.drawString(this.font, "No programs!", listLeft + 4, listTop + 6, 0x888888, false);
             guiGraphics.drawString(this.font, "Use Project", listLeft + 4, listTop + 16, 0x666666, false);
-            guiGraphics.drawString(this.font, "Manager (.sc)", listLeft + 4, listTop + 26, 0x666666, false);
+            guiGraphics.drawString(this.font, "Mgr (.sc/.scp)", listLeft + 4, listTop + 26, 0x666666, false);
             if (burnButton != null) burnButton.active = false;
             if (deleteButton != null) deleteButton.active = false;
         } else {
@@ -332,6 +334,11 @@ public class ProgrammerScreen extends BaseMachineScreen<ProgrammerMenu> {
                 int byteCount = entry.bytecode().length;
                 tooltip.add(Component.literal("Size: ").withStyle(ChatFormatting.GRAY)
                         .append(Component.literal(instrCount + " instructions (" + formatByteSize(byteCount) + ")").withStyle(ChatFormatting.YELLOW)));
+                if (entry.hasRomfs()) {
+                    var summary = entry.romfsSummary();
+                    tooltip.add(Component.literal("RomFS: ").withStyle(ChatFormatting.GRAY)
+                            .append(Component.literal(summary.fileCount() + " files (" + formatByteSize(entry.romfs().length) + ")").withStyle(ChatFormatting.AQUA)));
+                }
 
                 // Required Instructions
                 List<String> req = entry.requiredInstructions();

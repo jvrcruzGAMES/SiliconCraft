@@ -40,6 +40,28 @@ pub fn network_apis() -> HashMap<&'static str, NetworkApi> {
     ])
 }
 
+pub fn romfs_apis() -> HashMap<&'static str, usize> {
+    HashMap::from([
+        ("romfs_count", 0),
+        ("romfs_exists", 1),
+        ("romfs_file_size", 1),
+        ("romfs_name", 1),
+        ("romfs_open", 1),
+        ("romfs_close", 1),
+        ("romfs_size", 1),
+        ("romfs_tell", 1),
+        ("romfs_eof", 1),
+        ("romfs_seek", 3),
+        ("romfs_read_byte", 1),
+        ("romfs_read_bytes", 3),
+        ("romfs_read_list", 2),
+        ("romfs_read_text", 1),
+        ("romfs_read_line", 1),
+        ("romfs_read_all_text", 1),
+        ("romfs_read_all_bytes", 1),
+    ])
+}
+
 pub fn normalize_lib_path(path: &str) -> String {
     let mut clean = path.trim();
     if clean.starts_with('<') && clean.ends_with('>') && clean.len() >= 2 {
@@ -139,6 +161,20 @@ fn build_libraries() -> (HashMap<String, HashMap<String, SymbolInfo>>, HashMap<S
         ("get_pixel", 2),
         ("fb_blit", 5),
         ("blit", 5),
+        ("fb_scroll", 6),
+        ("scroll_rect", 6),
+        ("fb_scroll_fill", 7),
+        ("scroll_rect_fill", 7),
+        ("fb_copy", 6),
+        ("copy_rect", 6),
+        ("fb_clip", 4),
+        ("set_clip", 4),
+        ("fb_reset_clip", 0),
+        ("reset_clip", 0),
+        ("fb_blit_ex", 11),
+        ("blit_ex", 11),
+        ("fb_blit_scaled", 8),
+        ("blit_scaled", 8),
         ("fb_swap", 0),
         ("swap", 0),
         ("flip", 0),
@@ -158,6 +194,10 @@ fn build_libraries() -> (HashMap<String, HashMap<String, SymbolInfo>>, HashMap<S
     add_const(&mut glass, "COLOR_CYAN", 0xFF00FFFFu32 as i32, "Glass");
     add_const(&mut glass, "COLOR_MAGENTA", 0xFFFF00FFu32 as i32, "Glass");
     add_const(&mut glass, "COLOR_TRANSPARENT", 0x00000000, "Glass");
+    add_const(&mut glass, "BLIT_NONE", 0, "Glass");
+    add_const(&mut glass, "BLIT_FLIP_X", 1, "Glass");
+    add_const(&mut glass, "BLIT_FLIP_Y", 2, "Glass");
+    add_const(&mut glass, "BLIT_OPAQUE", 4, "Glass");
     for alias in ["Glass", "glass", "lib/glass", "graphics", "lib/graphics"] {
         libraries.insert(alias.to_string(), glass.clone());
     }
@@ -496,6 +536,43 @@ fn build_libraries() -> (HashMap<String, HashMap<String, SymbolInfo>>, HashMap<S
         "lib/gamepad",
     ] {
         libraries.insert(alias.to_string(), gc.clone());
+    }
+
+    // 8. <RomFS>
+    let mut romfs_lib = HashMap::new();
+    for (name, arity) in [
+        ("romfs_raw_size", 0),
+        ("romfs_raw_read", 1),
+        ("romfs_raw_block_read", 3),
+        ("romfs_count", 0),
+        ("romfs_exists", 1),
+        ("romfs_file_size", 1),
+        ("romfs_name", 1),
+        ("romfs_open", 1),
+        ("romfs_close", 1),
+        ("romfs_size", 1),
+        ("romfs_tell", 1),
+        ("romfs_eof", 1),
+        ("romfs_seek", 3),
+        ("romfs_read_byte", 1),
+        ("romfs_read_bytes", 3),
+        ("romfs_read_list", 2),
+        ("romfs_read_text", 1),
+        ("romfs_read_line", 1),
+        ("romfs_read_all_text", 1),
+        ("romfs_read_all_bytes", 1),
+    ] {
+        add_func(&mut romfs_lib, name, arity, "RomFS");
+    }
+    for (name, val) in [
+        ("ROMFS_SEEK_SET", 0),
+        ("ROMFS_SEEK_CUR", 1),
+        ("ROMFS_SEEK_END", 2),
+    ] {
+        add_const(&mut romfs_lib, name, val, "RomFS");
+    }
+    for alias in ["RomFS", "romfs", "lib/romfs"] {
+        libraries.insert(alias.to_string(), romfs_lib.clone());
     }
 
     for lib_map in libraries.values() {

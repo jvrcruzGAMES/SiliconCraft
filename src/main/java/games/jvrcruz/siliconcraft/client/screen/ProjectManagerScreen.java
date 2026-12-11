@@ -3,6 +3,7 @@ package games.jvrcruz.siliconcraft.client.screen;
 import games.jvrcruz.siliconcraft.Siliconcraft;
 import games.jvrcruz.siliconcraft.client.ClientProgramManager;
 import games.jvrcruz.siliconcraft.data.ProgramEntry;
+import games.jvrcruz.siliconcraft.data.ScPackageFile;
 import games.jvrcruz.siliconcraft.data.ScProjectFile;
 import games.jvrcruz.siliconcraft.menu.ProjectManagerMenu;
 import games.jvrcruz.siliconcraft.vm.BinaryBytecode;
@@ -51,7 +52,7 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
     private static final int ITEM_HEIGHT = 15;
 
     private ProgramEntry selectedProgram = null;
-    private String statusText = "Select or add a .sc project";
+    private String statusText = "Select or add .sc/.scp";
     private int statusColor = 0x404040;
     private float scrollAmount = 0.0f;
     private boolean isDraggingScrollbar = false;
@@ -71,9 +72,9 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
         super.init();
         PacketDistributor.sendToServer(new RequestProgramsPacket());
 
-        addButton = Button.builder(Component.literal("+ Add .sc"), b -> chooseScFileAsync())
+        addButton = Button.builder(Component.literal("+ Import"), b -> chooseScFileAsync())
                 .bounds(this.leftPos + 8, this.topPos + 18, 52, 16)
-                .tooltip(Tooltip.create(Component.literal("Import a compiled .sc file built by the SiliconCraft N2 compiler")))
+                .tooltip(Tooltip.create(Component.literal("Import a compiled .sc binary or packaged .scp application")))
                 .build();
         this.addRenderableWidget(addButton);
 
@@ -175,25 +176,27 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
     private void chooseScFileAsync() {
         if (isChoosing) return;
         isChoosing = true;
-        setStatus("Selecting .sc file...", 0x404040);
+        setStatus("Selecting .sc / .scp...", 0x404040);
 
         CompletableFuture.supplyAsync(() -> {
             try (MemoryStack stack = MemoryStack.stackPush()) {
-                PointerBuffer filterPatterns = stack.mallocPointer(2);
+                PointerBuffer filterPatterns = stack.mallocPointer(4);
                 filterPatterns.put(stack.UTF8("*.sc"));
                 filterPatterns.put(stack.UTF8("*.SC"));
+                filterPatterns.put(stack.UTF8("*.scp"));
+                filterPatterns.put(stack.UTF8("*.SCP"));
                 filterPatterns.flip();
 
                 return TinyFileDialogs.tinyfd_openFileDialog(
-                        "Select Compiled SiliconCraft Project (.sc)",
+                        "Select SiliconCraft Project (.sc) or Package (.scp)",
                         "",
                         filterPatterns,
-                        "SiliconCraft Project (*.sc)",
+                        "SiliconCraft Files (*.sc, *.scp)",
                         false
                 );
             } catch (Throwable t) {
                 return TinyFileDialogs.tinyfd_openFileDialog(
-                        "Select Compiled SiliconCraft Project (.sc)",
+                        "Select SiliconCraft Project (.sc) or Package (.scp)",
                         "",
                         null,
                         null,
@@ -218,16 +221,29 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
         try {
             long fileLen = file.length();
             if (fileLen <= 0) {
-                setStatus("Selected .sc file is empty", 0xAA2222);
+                setStatus("Selected file is empty", 0xAA2222);
                 return;
             }
             if (fileLen > PayloadCompression.MAX_UNCOMPRESSED_BYTES) {
-                setStatus(".sc file exceeds 64 MB limit", 0xAA2222);
+                setStatus("File exceeds 64 MB limit", 0xAA2222);
                 return;
             }
 
             byte[] rawBytes = Files.readAllBytes(file.toPath());
-            ScProjectFile.ParsedProject parsed = ScProjectFile.parseBytes(rawBytes, file.getName());
+            String importName;
+            int instrCount;
+            int romfsCount = 0;
+            boolean isPackage = ScPackageFile.isScpPackage(rawBytes);
+            if (isPackage) {
+                ScPackageFile.ParsedPackage pkg = ScPackageFile.parseBytes(rawBytes, file.getName());
+                importName = pkg.name();
+                instrCount = pkg.getInstructionCount();
+                romfsCount = pkg.romfsSummary().fileCount();
+            } else {
+                ScProjectFile.ParsedProject parsed = ScProjectFile.parseBytes(rawBytes, file.getName());
+                importName = parsed.name();
+                instrCount = parsed.getInstructionCount();
+            }
 
             byte[] wireBytes = ScProjectFile.isGzip(rawBytes) ? rawBytes : gzipBytes(rawBytes);
             if (wireBytes.length > ChunkedTransferStore.MAX_UPLOAD_COMPRESSED_BYTES) {
@@ -237,7 +253,7 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
 
             List<byte[]> chunks = ChunkedTransferStore.splitIntoChunks(wireBytes);
             if (chunks.isEmpty()) {
-                setStatus("Selected .sc file is empty", 0xAA2222);
+                setStatus("Selected file is empty", 0xAA2222);
                 return;
             }
 
@@ -245,7 +261,7 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
             PacketDistributor.sendToServer(new UploadProjectStartPacket(
                     transferId,
                     menu.getBlockEntity().getBlockPos(),
-                    parsed.name(),
+                    importName,
                     chunks.size(),
                     wireBytes.length
             ));
@@ -257,9 +273,13 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
                 ));
             }
 
-            setStatus("Added " + parsed.name() + " (" + parsed.getInstructionCount() + "I)", 0x226644);
+            if (isPackage) {
+                setStatus("Added " + importName + " (" + instrCount + "I, " + romfsCount + " assets)", 0x226644);
+            } else {
+                setStatus("Added " + importName + " (" + instrCount + "I)", 0x226644);
+            }
         } catch (Exception e) {
-            String msg = e.getMessage() != null ? e.getMessage() : "Failed to read .sc file";
+            String msg = e.getMessage() != null ? e.getMessage() : "Failed to read file";
             setStatus(msg, 0xAA2222);
         }
     }
@@ -405,9 +425,9 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
         updateActionState();
 
         if (progs.isEmpty()) {
-            guiGraphics.drawString(this.font, "No .sc projects!", listLeft + 6, listTop + 12, 0x888888, false);
-            guiGraphics.drawString(this.font, "Compile externally &", listLeft + 6, listTop + 26, 0x666666, false);
-            guiGraphics.drawString(this.font, "click + Add .sc above", listLeft + 6, listTop + 36, 0x666666, false);
+            guiGraphics.drawString(this.font, "No .sc/.scp files!", listLeft + 6, listTop + 12, 0x888888, false);
+            guiGraphics.drawString(this.font, "Compile/pack externally &", listLeft + 6, listTop + 26, 0x666666, false);
+            guiGraphics.drawString(this.font, "click + Import above", listLeft + 6, listTop + 36, 0x666666, false);
         } else {
             guiGraphics.enableScissor(listLeft, listTop, listRight, listBottom);
 
@@ -506,6 +526,11 @@ public class ProjectManagerScreen extends BaseMachineScreen<ProjectManagerMenu> 
                 int byteCount = entry.bytecode().length;
                 tooltip.add(Component.literal("Size: ").withStyle(ChatFormatting.GRAY)
                         .append(Component.literal(instrCount + " instructions (" + formatByteSize(byteCount) + ")").withStyle(ChatFormatting.YELLOW)));
+                if (entry.hasRomfs()) {
+                    var summary = entry.romfsSummary();
+                    tooltip.add(Component.literal("RomFS: ").withStyle(ChatFormatting.GRAY)
+                            .append(Component.literal(summary.fileCount() + " files (" + formatByteSize(entry.romfs().length) + ")").withStyle(ChatFormatting.AQUA)));
+                }
 
                 List<String> req = entry.requiredInstructions();
                 if ((req == null || req.isEmpty()) && byteCount > 0) {

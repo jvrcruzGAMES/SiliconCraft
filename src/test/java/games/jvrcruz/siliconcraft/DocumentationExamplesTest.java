@@ -1,6 +1,6 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import org.junit.jupiter.api.Test;
 
@@ -16,6 +16,14 @@ import static org.junit.jupiter.api.Assertions.*;
  * and execute with expected outcomes on the VirtualCpu.
  */
 public class DocumentationExamplesTest {
+
+    private static byte[] assembleVerified(List<String> code, Set<String> documentedIsa, String label) {
+        TestScc.CompileResult compiled = TestScc.assemble(code);
+        assertTrue(compiled.success(), "Failed to assemble " + label + ": " + compiled.errors());
+        List<String> missing = InstructionSet.getMissingInstructions(compiled.requiredInstructions(), new ArrayList<>(documentedIsa));
+        assertTrue(missing.isEmpty(), "Missing instructions in " + label + " ISA: " + missing);
+        return compiled.bytecode();
+    }
 
     @Test
     public void testExample1Countdown() {
@@ -33,13 +41,10 @@ public class DocumentationExamplesTest {
                 "HLT"
         );
 
-        // Verify required instructions match
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -79,12 +84,10 @@ public class DocumentationExamplesTest {
                 "HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(200);
 
@@ -125,12 +128,10 @@ public class DocumentationExamplesTest {
                 "    HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(150);
 
@@ -164,12 +165,10 @@ public class DocumentationExamplesTest {
                 "HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(150);
 
@@ -208,12 +207,10 @@ public class DocumentationExamplesTest {
                 "    HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(150);
 
@@ -245,12 +242,10 @@ public class DocumentationExamplesTest {
                 "    JMP idle"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(50);
 
@@ -284,12 +279,10 @@ public class DocumentationExamplesTest {
                 "HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(50);
 
@@ -331,12 +324,10 @@ public class DocumentationExamplesTest {
                 "    IRET"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
 
         // Tick to let exception 0 trigger and recover
@@ -381,12 +372,10 @@ public class DocumentationExamplesTest {
                 "    HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         byte[] driveData = new byte[256];
         cpu.setStorageDrive(0, driveData);
         cpu.powerOn();
@@ -479,21 +468,16 @@ public class DocumentationExamplesTest {
                 "    HLT"
         );
 
-        Set<String> bootRequired = InstructionValidator.getRequiredInstructions(bootloader);
-        List<String> bootMissing = InstructionValidator.getMissingInstructions(bootRequired, new ArrayList<>(documentedIsa));
-        assertTrue(bootMissing.isEmpty(), "Missing instructions in bootloader ISA: " + bootMissing);
-
-        Set<String> kernelRequired = InstructionValidator.getRequiredInstructions(osKernel);
-        List<String> kernelMissing = InstructionValidator.getMissingInstructions(kernelRequired, new ArrayList<>(documentedIsa));
-        assertTrue(kernelMissing.isEmpty(), "Missing instructions in kernel ISA: " + kernelMissing);
+        byte[] bootloaderBytes = assembleVerified(bootloader, documentedIsa, "bootloader");
+        byte[] kernelBytes = assembleVerified(osKernel, documentedIsa, "kernel");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, bootloader, false, 0);
+        cpu.configure(documentedIsa, 256, bootloaderBytes, false, 0);
 
         // Attach Storage Drive 1 with 512 bytes capacity and burned program
         byte[] drive1Bytes = new byte[512];
         cpu.setStorageDrive(1, drive1Bytes);
-        cpu.setDriveProgram(1, osKernel);
+        cpu.setDriveBinary(1, kernelBytes);
 
         // Simulate dirty RAM prior to boot
         cpu.getRam()[10] = 0xDEAD;
@@ -519,9 +503,9 @@ public class DocumentationExamplesTest {
 
         // Verify warm reset handling and memory sanitization by reset handler
         VirtualCpu cpuReset = new VirtualCpu();
-        cpuReset.configure(documentedIsa, 256, bootloader, false, 0);
+        cpuReset.configure(documentedIsa, 256, bootloaderBytes, false, 0);
         cpuReset.setStorageDrive(1, drive1Bytes);
-        cpuReset.setDriveProgram(1, osKernel);
+        cpuReset.setDriveBinary(1, kernelBytes);
         cpuReset.powerOn();
         cpuReset.tick(5); // Registers IVEC RESET
 
@@ -570,12 +554,10 @@ public class DocumentationExamplesTest {
                 "HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -628,12 +610,10 @@ public class DocumentationExamplesTest {
                 "    IRET"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
-        List<String> missing = InstructionValidator.getMissingInstructions(required, new ArrayList<>(documentedIsa));
-        assertTrue(missing.isEmpty(), "Missing instructions in documented ISA: " + missing);
+        byte[] bytecode = assembleVerified(code, documentedIsa, "documented");
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(documentedIsa, 256, code, false, 0);
+        cpu.configure(documentedIsa, 256, bytecode, false, 0);
 
         // Cold boot
         cpu.powerOn();

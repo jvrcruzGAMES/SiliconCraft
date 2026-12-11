@@ -1,9 +1,9 @@
 package games.jvrcruz.siliconcraft.blockentity;
 
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
 import games.jvrcruz.siliconcraft.data.ChipData;
 import games.jvrcruz.siliconcraft.data.HardwareInstructionSets;
 import games.jvrcruz.siliconcraft.data.SocData;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import net.minecraft.nbt.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -19,7 +19,7 @@ class CreativeHardwarePersistenceTest {
             assertEquals("*", tag.getList("Instructions", Tag.TAG_STRING).getString(0));
             SocData restored = ComputerBlockEntity.deserializeSocTag(tag);
             assertEquals(HardwareInstructionSets.ALL_AVAILABLE, restored.storedInstructions());
-            assertEquals(InstructionValidator.ALL_INSTRUCTIONS, restored.instructions());
+            assertEquals(InstructionSet.ALL_INSTRUCTIONS, restored.instructions());
         }
     }
 }

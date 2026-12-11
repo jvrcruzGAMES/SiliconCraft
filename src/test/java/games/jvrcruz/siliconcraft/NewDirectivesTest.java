@@ -1,12 +1,12 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
@@ -24,7 +24,7 @@ public class NewDirectivesTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         // Set pad states after power-on (representing user holding controller buttons)
         cpu.setPadState(0, VirtualCpu.PAD_RIGHT | VirtualCpu.PAD_B | VirtualCpu.PAD_START);
@@ -59,7 +59,7 @@ public class NewDirectivesTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -68,16 +68,10 @@ public class NewDirectivesTest {
     }
 
     @Test
-    public void testStaticDataDirectives() throws IOException {
-        // Prepare temporary file for INCBIN
-        File tempBin = File.createTempFile("siliconcraft_test_bin", ".dat");
-        tempBin.deleteOnExit();
-        try (FileOutputStream fos = new FileOutputStream(tempBin)) {
-            fos.write(new byte[]{0x41, 0x42, 0x43, 0x44}); // "ABCD"
-        }
+    public void testStaticDataDirectives(@TempDir Path tmp) throws IOException {
+        Path tempBin = tmp.resolve("siliconcraft_test_bin.dat");
+        Files.write(tempBin, new byte[]{0x41, 0x42, 0x43, 0x44}); // "ABCD"
 
-        VirtualCpu cpu = new VirtualCpu();
-        Set<String> isa = Set.of("MOV", "HLT");
         List<String> code = List.of(
                 "ORG 0x20",
                 "myData:",
@@ -86,15 +80,21 @@ public class NewDirectivesTest {
                 "DL 0x100000",
                 "ORG 0x40",
                 "binData:",
-                "INCBIN \"" + tempBin.getAbsolutePath() + "\"",
+                "INCBIN \"siliconcraft_test_bin.dat\"",
                 "start:",
                 "MOV A, [0x20]",       // 10
                 "MOV B, [0x21]",       // 20
                 "MOV C, [0x23]",       // 'X' = 88
                 "HLT"
         );
+        Path asmFile = tmp.resolve("directives.asm");
+        Files.write(asmFile, code);
+        var compiled = TestScc.assembleFile(asmFile);
+        assertTrue(compiled.success(), compiled.errors().toString());
 
-        cpu.configure(isa, 256, code, false, 0);
+        VirtualCpu cpu = new VirtualCpu();
+        Set<String> isa = Set.of("MOV", "HLT");
+        cpu.configure(isa, 256, compiled.bytecode(), false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -121,7 +121,7 @@ public class NewDirectivesTest {
         assertEquals(0x44, cpu.getRam()[0x43]);
 
         // Assembler directives should not be required in chip forge / ISA
-        Set<String> required = InstructionValidator.getRequiredInstructions(code);
+        Set<String> required = compiled.requiredInstructions();
         assertFalse(required.contains("ORG"));
         assertFalse(required.contains("DB"));
         assertFalse(required.contains("DW"));
@@ -150,7 +150,7 @@ public class NewDirectivesTest {
                 "IRET"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         assertEquals(0, cpu.getTimerHz());
 

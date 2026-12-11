@@ -77,26 +77,27 @@ The **Memory Forge** manufactures system memory modules:
 
 Starting in **SiliconCraft 0.2.0**, code compilation happens externally so large N2 and Assembly projects can be built with standard developer tooling without stalling the game server.
 
-### Step 1: Compile Externally to a `.sc` Package
-Use **`scc`** (see [External N2 & Assembly Compiler (`scc`), Make & CMake](../n-language/n2/compiler.md)) on your computer:
+### Step 1: Compile or Package Externally (`.sc` / `.scp`)
+Use **`scc`** ([External Compiler](../n-language/n2/compiler.md)) or **`scpack`** ([Application Packager](../n-language/n2/packager.md)) on your computer:
 - **N2 Programs & Projects**: Compile single `.n2` files or multi-file folders (`main.n2`, modules, `-I` library directories, **Make**, or **CMake**) into `<name>.sc`.
 - **Assembly Programs**: Assemble `.asm` / `.s` files and multi-file assembly projects (`scc asm main.asm -o boot.sc`) into `<name>.sc`.
+- **Packaged Applications with Assets (`.scp`)**: Bundle `metadata`, `exefs` (`main.sc`), and read-only `romfs` assets (`package.toml` + `romfs/`) into `<name>.scp` with `scpack`.
 - **N1 Discontinued**: Legacy `.n` files are no longer supported in 0.2.0.
 
-### Step 2: Upload `.sc` Packages with the Project Manager
+### Step 2: Upload `.sc` / `.scp` Packages with the Project Manager
 1. Craft and place a **Project Manager** block.
-2. Open its interface and click **+ Add .sc** to choose your compiled `.sc` file.
-   - Large `.sc` binaries are automatically gzip-compressed and streamed in chunks (`UploadProjectStartPacket` / `UploadProjectChunkPacket`) to avoid packet size limits.
+2. Open its interface and click **+ Import** to choose your compiled `.sc` binary or `.scp` application bundle.
+   - Large `.sc`/`.scp` packages are automatically gzip-compressed and streamed in chunks (`UploadProjectStartPacket` / `UploadProjectChunkPacket`) to avoid packet size limits.
 3. Select an uploaded entry to **Rename** it or **Remove** it from your Program Library.
-   > **Legacy Note**: **Code Compiler**, **Project Compiler**, and **Assembly Writer** are retained as UI-less legacy blocks for existing worlds; new projects use `scc` + **Project Manager**.
+   > **Removed Blocks**: **Code Compiler**, **Project Compiler**, **Assembly Writer**, and the mod's built-in compiler tools have been removed in 0.2.0; compile externally with `scc` / `scpack` and import `.sc` or `.scp` packages in **Project Manager**.
 
 ### Step 3: Flash Hardware with the Programmer
-The **Programmer** writes your uploaded `.sc` programs to physical chips and drives:
+The **Programmer** writes your uploaded `.sc` or `.scp` programs to physical chips and drives:
 1. Open the **Programmer** block.
 2. Insert either a blank **ROM Chip** OR a **Storage Drive** (Flash / NVMe) into the input slot.
 3. The right panel displays the scrollable list of all uploaded programs in your library.
 4. Click any program to select it.
-5. Click **⚡ Burn to ROM** (or **⚡ Write to Drive**). The flashed item appears in the output slot!
+5. Click **⚡ Burn to ROM** (or **⚡ Write to Drive**). When flashing a `.scp` bundle onto a ROM chip, its `romfs` payload is carried through to the assembled **SoC**; when writing onto a drive, `SEXEC` activates that bundle's `romfs` until CPU reset.
 6. **Deleting Programs**: To remove an obsolete program from your library, select it and click **Delete** (or use **Remove** in the Project Manager).
 
 ---
@@ -131,7 +132,7 @@ Opening the Personal Computer interface provides dedicated hardware expansion sl
   - Storage drives retain their binary content in item NBT when extracted and moved!
 
 ### JIT Execution & Unbound Server Runtime
-- **3-Tier Bytecode JIT**: `SCBC` binary bytecode and Assembly programs are compiled to JVM bytecode (`CpuJitCompiler`) and executed on background worker threads (`ComputerThreadManager`) with up to ~485 MHz slice budgets.
+- **3-Tier Bytecode JIT**: `SCBC` binary bytecode is compiled to JVM bytecode (`CpuJitCompiler`) and executed on background worker threads (`ComputerThreadManager`) with up to ~485 MHz slice budgets.
 - **Off-Tick Server Architecture**: Computer blocks do not attach permanent server-tick tickers. Instead, `ActiveComputerSyncRegistry` syncs active machines cleanly and updates `TIME`, while world-touching peripheral operations execute through `PeripheralTickQueue` (capped at 64 operations and 5 ms per server tick) to protect server TPS.
 
 ### Framebuffer Graphics (Direct Screen Canvas)
@@ -220,7 +221,7 @@ SiliconCraft includes native support for the **Jade** (Just Enough Details) on-s
   - Active error messages if faulted.
   - Installed SoC details (opcode count, ROM program).
   - Effective RAM capacity and Storage drives installed.
-  - Cycle counter and Display mode (Text Terminal vs Framebuffer Direct Pixel).
+  - Display mode (Text Terminal vs Framebuffer Direct Pixel).
 - **Forges & Machines**:
   - Real-time Forge Energy (`FE`) storage and capacity.
   - Solid fuel burn ticks remaining.

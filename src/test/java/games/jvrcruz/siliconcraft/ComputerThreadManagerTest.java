@@ -23,7 +23,7 @@ public class ComputerThreadManagerTest {
 
         public TestHost(List<String> program) {
             Set<String> isa = Set.of("MOV", "ADD", "INC", "CMP", "JNZ", "JMP", "HLT");
-            cpu.configure(isa, 256, program, false, 0);
+            TestScc.configureCpu(cpu, isa, 256, program, false, 0);
             cpu.powerOn();
         }
 

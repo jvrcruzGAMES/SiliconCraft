@@ -1353,6 +1353,10 @@ public final class CpuJitCompiler implements Opcodes {
                  BinaryBytecode.OP_FBRECT,
                  BinaryBytecode.OP_FBLINE,
                  BinaryBytecode.OP_FBLIT,
+                 BinaryBytecode.OP_FBSCROLL,
+                 BinaryBytecode.OP_FBCOPY_RECT,
+                 BinaryBytecode.OP_FBCLIP,
+                 BinaryBytecode.OP_FBLITX,
                  BinaryBytecode.OP_FBSWAP,
                  BinaryBytecode.OP_APUSH,
                  BinaryBytecode.OP_ABUFW,
@@ -1360,6 +1364,9 @@ public final class CpuJitCompiler implements Opcodes {
                  BinaryBytecode.OP_ASTAT,
                  BinaryBytecode.OP_ATONE,
                  BinaryBytecode.OP_APLAY,
+                 BinaryBytecode.OP_RSIZE,
+                 BinaryBytecode.OP_RREAD,
+                 BinaryBytecode.OP_RBLKR,
                  BinaryBytecode.OP_HLT -> true;
             default -> false;
         };
@@ -1902,6 +1909,43 @@ public final class CpuJitCompiler implements Opcodes {
                 emitCall5IntCpu(mv, word, nextPc, ext, "jitFbLit");
                 emitAdvancePeriodicCheck(mv, 64);
             }
+            case BinaryBytecode.OP_FBSCROLL -> {
+                if (opCount == 6) {
+                    emitCallNIntCpu(mv, word, 6, nextPc, ext, "jitFbScrollDefault");
+                    emitAdvancePeriodicCheck(mv, 64);
+                } else if (opCount == 7) {
+                    emitCallNIntCpu(mv, word, 7, nextPc, ext, "jitFbScroll");
+                    emitAdvancePeriodicCheck(mv, 64);
+                } else {
+                    emitThrowIllegalArg(mv, "FBSCROLL requires x, y, w, h, dx, dy[, fill_color]");
+                }
+            }
+            case BinaryBytecode.OP_FBCOPY_RECT -> {
+                if (opCount != 6) {
+                    emitThrowIllegalArg(mv, "FBCOPY_RECT requires src_x, src_y, w, h, dst_x, dst_y");
+                    return;
+                }
+                emitCallNIntCpu(mv, word, 6, nextPc, ext, "jitFbCopyRect");
+                emitAdvancePeriodicCheck(mv, 64);
+            }
+            case BinaryBytecode.OP_FBCLIP -> {
+                if (opCount == 0) {
+                    mv.visitVarInsn(ALOAD, L_CPU);
+                    mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitFbResetClip", "()V", false);
+                } else if (opCount == 4) {
+                    emitCallNIntCpu(mv, word, 4, nextPc, ext, "jitFbClip");
+                } else {
+                    emitThrowIllegalArg(mv, "FBCLIP requires 0 operands or x, y, w, h");
+                }
+            }
+            case BinaryBytecode.OP_FBLITX -> {
+                if (opCount != 11) {
+                    emitThrowIllegalArg(mv, "FBLITX requires dst_x, dst_y, dst_w, dst_h, ram_src, src_stride, src_x, src_y, src_w, src_h, flags");
+                    return;
+                }
+                emitCallNIntCpu(mv, word, 11, nextPc, ext, "jitFbLitEx");
+                emitAdvancePeriodicCheck(mv, 64);
+            }
             case BinaryBytecode.OP_FBSWAP -> {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitFbSwap", "()V", false);
@@ -1964,6 +2008,60 @@ public final class CpuJitCompiler implements Opcodes {
             case BinaryBytecode.OP_APLAY -> {
                 mv.visitVarInsn(ALOAD, L_CPU);
                 mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitAPlay", "()V", false);
+            }
+            case BinaryBytecode.OP_RSIZE -> {
+                if (opCount != 1) {
+                    emitThrowIllegalArg(mv, "RSIZE requires dest");
+                    return;
+                }
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitRSizeVal", "()I", false);
+                mv.visitVarInsn(ISTORE, L_TMP0);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "flagZ", "Z");
+                mv.visitVarInsn(ISTORE, L_FLAGZ);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "flagS", "Z");
+                mv.visitVarInsn(ISTORE, L_FLAGS);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
+            }
+            case BinaryBytecode.OP_RREAD -> {
+                if (opCount != 2) {
+                    emitThrowIllegalArg(mv, "RREAD requires dest, offset");
+                    return;
+                }
+                emitReadOperand(mv, word, 1, nextPc, ext);
+                mv.visitVarInsn(ISTORE, L_TMP1);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitVarInsn(ILOAD, L_TMP1);
+                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitRReadVal", "(I)I", false);
+                mv.visitVarInsn(ISTORE, L_TMP0);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "flagZ", "Z");
+                mv.visitVarInsn(ISTORE, L_FLAGZ);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "flagS", "Z");
+                mv.visitVarInsn(ISTORE, L_FLAGS);
+                emitWriteOperandFromLocal(mv, word, 0, L_TMP0, nextPc, ext, false, trampolineReturnPcLocal);
+            }
+            case BinaryBytecode.OP_RBLKR -> {
+                if (opCount != 3) {
+                    emitThrowIllegalArg(mv, "RBLKR requires ram_dest, offset, count");
+                    return;
+                }
+                emitReadThreeOps(mv, word, 0, 1, 2, nextPc, ext);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitVarInsn(ILOAD, L_TMP0);
+                mv.visitVarInsn(ILOAD, L_TMP1);
+                mv.visitVarInsn(ILOAD, L_TMP2);
+                mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, "jitRBlkrVal", "(III)V", false);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "flagZ", "Z");
+                mv.visitVarInsn(ISTORE, L_FLAGZ);
+                mv.visitVarInsn(ALOAD, L_CPU);
+                mv.visitFieldInsn(GETFIELD, CPU_INTERNAL, "flagS", "Z");
+                mv.visitVarInsn(ISTORE, L_FLAGS);
+                emitAdvancePeriodicCheck(mv, 64);
             }
             case BinaryBytecode.OP_HLT -> {
                 emitSyncAll(mv, nextPc);
@@ -2136,6 +2234,17 @@ public final class CpuJitCompiler implements Opcodes {
             mv.visitVarInsn(ILOAD, L_TMP0 + idx);
         }
         mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, methodName, "(IIIII)V", false);
+    }
+
+    private static void emitCallNIntCpu(MethodVisitor mv, long word, int count, int nextPc, BinaryBytecode.ExtOperand[] ext, String methodName) {
+        mv.visitVarInsn(ALOAD, L_CPU);
+        StringBuilder desc = new StringBuilder("(");
+        for (int idx = 0; idx < count; idx++) {
+            emitReadOperand(mv, word, idx, nextPc, ext);
+            desc.append('I');
+        }
+        desc.append(")V");
+        mv.visitMethodInsn(INVOKEVIRTUAL, CPU_INTERNAL, methodName, desc.toString(), false);
     }
 
     private static void emitReadOperand(MethodVisitor mv, long word, int idx, int nextPc, BinaryBytecode.ExtOperand[] ext) {

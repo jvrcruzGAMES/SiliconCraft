@@ -1,0 +1,23 @@
+import <std>
+import <RomFS>
+
+-- Package this file with:
+--   scpack romfs-assets.n2 --romfs assets/ -o romfs-assets.scp
+func main()
+    write("RomFS files: ")
+    print(romfs_count())
+
+    if romfs_exists("hello.txt") == 1 then
+        print(romfs_read_all_text("hello.txt"))
+    else
+        print("hello.txt not present in RomFS")
+    end
+
+    local f = romfs_open("data/config.txt")
+    if f != 0 then
+        while romfs_eof(f) == 0 do
+            print(romfs_read_line(f))
+        end
+        romfs_close(f)
+    end
+end

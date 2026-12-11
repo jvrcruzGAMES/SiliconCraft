@@ -5,8 +5,9 @@ out/
 bin/
 .gradletasknamecache
 
-# Rust compiler build output
+# Rust build output (compiler & packager)
 compiler/target/
+packager/target/
 
 # Java / JVM
 *.class

@@ -112,7 +112,14 @@ pub const OP_NRESPONDT: u8 = 98;
 pub const OP_PLEN: u8 = 99;
 pub const OP_PRESULTS: u8 = 100;
 pub const OP_INAXIS: u8 = 101;
-pub const MAX_OPCODE_ID: u8 = 101;
+pub const OP_FBSCROLL: u8 = 102;
+pub const OP_FBCOPY_RECT: u8 = 103;
+pub const OP_FBCLIP: u8 = 104;
+pub const OP_FBLITX: u8 = 105;
+pub const OP_RSIZE: u8 = 106;
+pub const OP_RREAD: u8 = 107;
+pub const OP_RBLKR: u8 = 108;
+pub const MAX_OPCODE_ID: u8 = 108;
 
 pub const FMT_0: u8 = 0;
 pub const FMT_1: u8 = 1;
@@ -259,6 +266,13 @@ pub fn opcode_id_by_name(name: &str) -> Option<u8> {
         "PLEN" => Some(OP_PLEN),
         "PRESULTS" => Some(OP_PRESULTS),
         "INAXIS" => Some(OP_INAXIS),
+        "FBSCROLL" => Some(OP_FBSCROLL),
+        "FBCOPY_RECT" | "FBCOPY" => Some(OP_FBCOPY_RECT),
+        "FBCLIP" => Some(OP_FBCLIP),
+        "FBLITX" => Some(OP_FBLITX),
+        "RSIZE" => Some(OP_RSIZE),
+        "RREAD" => Some(OP_RREAD),
+        "RBLKR" => Some(OP_RBLKR),
         _ => None,
     }
 }
@@ -364,6 +378,13 @@ pub fn opcode_name_by_id(id: u8) -> Option<&'static str> {
         OP_PLEN => Some("PLEN"),
         OP_PRESULTS => Some("PRESULTS"),
         OP_INAXIS => Some("INAXIS"),
+        OP_FBSCROLL => Some("FBSCROLL"),
+        OP_FBCOPY_RECT => Some("FBCOPY_RECT"),
+        OP_FBCLIP => Some("FBCLIP"),
+        OP_FBLITX => Some("FBLITX"),
+        OP_RSIZE => Some("RSIZE"),
+        OP_RREAD => Some("RREAD"),
+        OP_RBLKR => Some("RBLKR"),
         _ => None,
     }
 }

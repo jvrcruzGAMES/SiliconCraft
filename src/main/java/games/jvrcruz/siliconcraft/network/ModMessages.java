@@ -18,7 +18,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 public class ModMessages {
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar(Siliconcraft.MODID).versioned("1.2.0");
+        PayloadRegistrar registrar = event.registrar(Siliconcraft.MODID).versioned("2.0.0");
         CreatePeripherals.registerPayloads(registrar);
 
         registrar.playToServer(ChipForgePacket.TYPE, ChipForgePacket.STREAM_CODEC, ModMessages::handleChipForge);
@@ -29,6 +29,7 @@ public class ModMessages {
         registrar.playToServer(ComputerActionPacket.TYPE, ComputerActionPacket.STREAM_CODEC, ModMessages::handleComputerAction);
         registrar.playToServer(ComputerInputPacket.TYPE, ComputerInputPacket.STREAM_CODEC, ModMessages::handleComputerInput);
         registrar.playToServer(GamepadInputPacket.TYPE, GamepadInputPacket.STREAM_CODEC, ModMessages::handleGamepadInput);
+        registrar.playToServer(RequestFramebufferResyncPacket.TYPE, RequestFramebufferResyncPacket.STREAM_CODEC, ModMessages::handleRequestFramebufferResync);
 
         // Program library packets (.sc Project Manager + Programmer)
         registrar.playToServer(UploadProjectStartPacket.TYPE, UploadProjectStartPacket.STREAM_CODEC, ModMessages::handleUploadProjectStart);
@@ -186,7 +187,7 @@ public class ModMessages {
             if (player != null && player.level().isLoaded(packet.pos())) {
                 BlockEntity be = player.level().getBlockEntity(packet.pos());
                 if (be instanceof ProgrammerBlockEntity progBe) {
-                    progBe.burnProgram(packet.bytecode());
+                    progBe.burnProgram(packet.bytecode(), packet.romfs());
                 }
             }
         });
@@ -231,6 +232,19 @@ public class ModMessages {
                 var cpu = menu.getBlockEntity().getCpu();
                 cpu.setGamepadState(0, cpu.getState() == VirtualCpu.State.RUNNING
                         ? packet.input() : GamepadState.NEUTRAL);
+            }
+        });
+    }
+
+    private static void handleRequestFramebufferResync(RequestFramebufferResyncPacket packet, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            Player player = context.player();
+            if (player instanceof ServerPlayer serverPlayer
+                    && serverPlayer.containerMenu instanceof ComputerMenu menu
+                    && menu.getBlockEntity().getBlockPos().equals(packet.pos())
+                    && menu.stillValid(serverPlayer)
+                    && !menu.getBlockEntity().isRemoved()) {
+                menu.getBlockEntity().handleFramebufferResyncRequest(serverPlayer);
             }
         });
     }

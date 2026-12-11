@@ -29,6 +29,11 @@ public class SocItem extends Item {
             String ramStr = (data.ramCapacity() >= 1024) ? (data.ramCapacity() / 1024) + " KB" : data.ramCapacity() + " Bytes";
             tooltip.add(Component.translatable("tooltip.siliconcraft.soc.ram", ramStr).withStyle(ChatFormatting.GREEN));
             tooltip.add(Component.translatable("tooltip.siliconcraft.soc.bios", data.getBiosInstructionCount()).withStyle(ChatFormatting.LIGHT_PURPLE));
+            if (data.hasRomfs()) {
+                int files = games.jvrcruz.siliconcraft.data.ScPackageFile.inspectRomfs(data.romfs()).fileCount();
+                tooltip.add(Component.literal("RomFS: " + files + " files (" + data.romfs().length + " B)")
+                        .withStyle(ChatFormatting.AQUA));
+            }
             if (data.hasNvme()) {
                 String capStr = (data.storageCapacity() >= 1024) ? (data.storageCapacity() / 1024) + " MB" : data.storageCapacity() + " KB";
                 tooltip.add(Component.translatable("tooltip.siliconcraft.soc.nvme", capStr).withStyle(ChatFormatting.AQUA));

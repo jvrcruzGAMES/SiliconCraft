@@ -82,7 +82,7 @@ public class HardwareExpansionTest {
 
         // Verify VirtualCpu configures and runs properly with this configuration
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(Set.of("MOV", "HLT"), effectiveRam, List.of("MOV [100], 77", "HLT"), true, effectiveStorage);
+        TestScc.configureCpu(cpu, Set.of("MOV", "HLT"), effectiveRam, List.of("MOV [100], 77", "HLT"), true, effectiveStorage);
         cpu.powerOn();
         cpu.tick(10);
 
@@ -131,7 +131,7 @@ public class HardwareExpansionTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, program, true, 256 + 512 + 1024);
+        TestScc.configureCpu(cpu, isa, 256, program, true, 256 + 512 + 1024);
         cpu.setStorageDrive(0, socFlash);
         cpu.setStorageDrive(1, nvmeDrive1);
         cpu.setStorageDrive(2, nvmeDrive2);
@@ -159,7 +159,7 @@ public class HardwareExpansionTest {
 
         // Placing the removed Drive 1 into another computer (or back into slot 0) restores all data
         VirtualCpu anotherCpu = new VirtualCpu();
-        anotherCpu.configure(isa, 256, List.of("SREAD A, 1, 10", "HLT"), true, 512);
+        TestScc.configureCpu(anotherCpu, isa, 256, List.of("SREAD A, 1, 10", "HLT"), true, 512);
         anotherCpu.setStorageDrive(1, drive1NbtData.clone());
         anotherCpu.powerOn();
         anotherCpu.tick(50);

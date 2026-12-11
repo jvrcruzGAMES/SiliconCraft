@@ -115,26 +115,40 @@ The CPU provides four 32-bit integer registers:
 | **`SWRITE`** | `SWRITE [drive,] addr, val` | Writes single byte `val` to drive at `addr`. |
 | **`SBLKR`** | `SBLKR ramAddr, drvAddr, len` | Fast block read: copies `len` bytes from drive to RAM. |
 | **`SBLKW`** | `SBLKW drvAddr, ramAddr, len` | Fast block write: copies `len` bytes from RAM to drive. |
-| **`SEXEC`** | `SEXEC drive` | Chainloads and executes the program burned to (or UTF-8 code stored on) `drive`. Resets PC to 0, preserves registers & RAM. |
+| **`SEXEC`** | `SEXEC drive` | Chainloads and executes the `.sc` or `.scp` program burned to (or UTF-8 code stored on) `drive`. If the target is a `.scp` bundle, its embedded `romfs` becomes active until CPU reset restores BIOS RomFS. Resets PC to 0, preserves registers & RAM. |
 
 ---
 
 ### 6. Framebuffer Graphics
 
-The CRT display features a $960 \times 540$ (16:9 aspect ratio) direct pixel renderer canvas:
+The CRT display features a $960 \times 540$ (16:9 aspect ratio) direct pixel renderer canvas with viewport scroll/copy/clipping hardware and delta client streaming:
 
 | Opcode | Syntax | Description |
 |---|---|---|
 | **`FBWIDTH`** | `FBWIDTH dest` | Stores screen width in pixels (960) into `dest`. |
 | **`FBHEIGHT`** | `FBHEIGHT dest` | Stores screen height in pixels (540) into `dest`. |
-| **`FBSET`** | `FBSET x, y, color` | Sets pixel at `(x, y)` to 32-bit ARGB `color`. |
+| **`FBSET`** | `FBSET x, y, color` | Sets pixel at `(x, y)` to 32-bit ARGB `color` (clipped to `FBCLIP`). |
 | **`FBGET`** | `FBGET dest, x, y` | Reads 32-bit ARGB pixel color at `(x, y)` into `dest`. |
-| **`FBLINE`** | `FBLINE x0, y0, x1, y1, color` | Draws line using Bresenham's algorithm. |
-| **`FBRECT`** | `FBRECT x, y, w, h, color` | Draws filled rectangle. |
+| **`FBLINE`** | `FBLINE x0, y0, x1, y1, color` | Draws line using Bresenham's algorithm (clipped to `FBCLIP`). |
+| **`FBRECT`** | `FBRECT x, y, w, h, color` | Draws filled rectangle (clipped to `FBCLIP`). |
 | **`FBCLR`** | `FBCLR color` | Fills entire screen with `color`. |
 | **`FBSWAP`** | `FBSWAP` | Flips / refreshes back buffer to display canvas. |
 | **`FBMODE`** | `FBMODE mode` | Sets display rendering mode (0 = text, 1 = graphics). |
-| **`FBLIT`** | `FBLIT x, y, ramAddr, w, h` | Blits pixel block from RAM array into screen. |
+| **`FBLIT`** | `FBLIT x, y, ramAddr, w, h` | Blits opaque pixel block from RAM array into screen (clipped to `FBCLIP`). |
+| **`FBSCROLL`** | `FBSCROLL x, y, w, h, dx, dy[, fill]` | Scrolls rectangle `(x, y, w, h)` by `(dx, dy)` pixels and fills exposed strips with `fill` (default `0xFF000000`), intersected with `FBCLIP`. |
+| **`FBCOPY_RECT`** | `FBCOPY_RECT sx, sy, w, h, dx, dy` | Overlap-safe rectangle copy within the framebuffer (alias **`FBCOPY`**); destination is clipped to `FBCLIP`. |
+| **`FBCLIP`** | `FBCLIP [x, y, w, h]` | Sets the active hardware clip rectangle (`4` operands) or resets it to full `0, 0, 960, 540` (`0` operands). |
+| **`FBLITX`** | `FBLITX dx, dy, dw, dh, ramAddr, stride, sx, sy, sw, sh, flags` | Scaled, clipped, alpha-blended sprite/tile blit from 2D RAM sheet at `ramAddr` with row stride `stride`. |
+
+#### `FBLITX` Flags & Alpha Behavior (0.2.0)
+
+| Flag Bit | Value | Effect |
+|---|---|---|
+| `BLIT_FLIP_X` | `1` | Flip source sub-rectangle horizontally. |
+| `BLIT_FLIP_Y` | `2` | Flip source sub-rectangle vertically. |
+| `BLIT_OPAQUE` | `4` | Skip alpha transparency/blending and force alpha to `0xFF`. |
+
+When `BLIT_OPAQUE` is clear (`0`), pixels with alpha `0` are skipped (transparent), alpha `255` overwrites destination directly, and alpha `1..254` blends cleanly over existing pixels. Client viewers receive viewport scroll commands plus dirty tile/sprite strips automatically and fall back to a full snapshot on join or packet mismatch.
 
 ---
 
@@ -308,6 +322,20 @@ The N2 HTTP helpers compile to guest code that uses `NREADY` for mailbox pacing,
 | `GALLOC` | `GALLOC size, base` | With a positive size in RAM cells, allocates zero-initialized memory and returns its address in `A`. The size can be an immediate or a register. The heap base is immediate. A size of zero initializes an empty heap at that base. |
 
 The collector treats values in RAM below the heap, CPU registers, the data stack, and saved interrupt registers as possible references. It follows references from reachable heap blocks. Reserve the RAM from the heap base onward for the allocator. An allocation that still cannot fit after collection stops the program with a memory error.
+
+---
+
+### 16. RomFS (Packaged Assets)
+
+When executing a `.scp` application bundle from ROM or chainloaded via `SEXEC`, three low-level opcodes expose the active read-only `RMFS` v1 image without allocating buffers or tracking file handles inside the host VM:
+
+| Opcode | Syntax | Description |
+|---|---|---|
+| **`RSIZE`** | `RSIZE dest` | Stores total byte size of the attached RomFS image into `dest` (`0` if empty/absent; sets `Z` when zero). |
+| **`RREAD`** | `RREAD dest, offset` | Reads a single unsigned byte from RomFS at `offset` into `dest` (`0` and sets `Z`/`S` when out of bounds). |
+| **`RBLKR`** | `RBLKR ramDest, offset, count` | Fast block read: copies `count` unsigned bytes from RomFS starting at `offset` into guest RAM at `ramDest` (bounds-clamped). |
+
+Structured directory lookup, normalized path resolution, open file handles, `seek`/`tell`/`eof`, and line/text streaming are implemented in pure guest code by N2's [`<RomFS>`](../n-language/n2/libraries.md#8-romfs-packaged-read-only-asset-filesystem) library on top of `RSIZE`, `RREAD`, `RBLKR`, and `GALLOC`. See the [RomFS header inspector example](examples/romfs-inspect.asm).
 
 
 [Chapter contents](README.md)

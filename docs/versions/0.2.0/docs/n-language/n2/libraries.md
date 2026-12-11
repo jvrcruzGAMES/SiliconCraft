@@ -55,11 +55,19 @@ Hardware graphics library controlling the CRT double-buffered ARGB canvas:
 - `get_pixel(x, y)` / `fb_get(x, y)`: Reads the color of the pixel at `(x, y)`.
 - `draw_rect(x, y, w, h, color)` / `fb_rect(...)`: Draws a filled rectangle.
 - `draw_line(x1, y1, x2, y2, color)` / `fb_line(...)`: Draws a line between two points.
-- `blit(x, y, ram_src, w, h)` / `fb_blit(...)`: Blits an image from RAM to the screen.
+- `blit(x, y, ram_src, w, h)` / `fb_blit(...)`: Blits an opaque image from RAM to the screen.
+- `fb_scroll(x, y, w, h, dx, dy)` / `scroll_rect(...)`: Shifts rectangle pixels by `(dx, dy)` and fills exposed strips black (`0xFF000000`).
+- `fb_scroll_fill(x, y, w, h, dx, dy, fill)` / `scroll_rect_fill(...)`: Same as `fb_scroll`, filling exposed strips with `fill`.
+- `fb_copy(sx, sy, w, h, dx, dy)` / `copy_rect(...)`: Overlap-safe framebuffer rectangle copy (`FBCOPY_RECT`).
+- `fb_clip(x, y, w, h)` / `set_clip(...)`: Sets the hardware clip rectangle used by drawing, scroll, copy, and blit calls.
+- `fb_reset_clip()` / `reset_clip()`: Resets the clip rectangle back to the full `960 × 540` canvas.
+- `fb_blit_ex(dx, dy, dw, dh, ram_src, stride, sx, sy, sw, sh, flags)` / `blit_ex(...)`: Scaled, clipped, alpha-blended sprite/tile blit from a 2D sheet in RAM.
+- `fb_blit_scaled(dx, dy, dw, dh, ram_src, sw, sh, flags)` / `blit_scaled(...)`: Shorthand `FBLITX` blit using the entire contiguous `sw × sh` RAM image (`stride = sw`, `sx = 0`, `sy = 0`).
 - `swap()` / `flip()` / `fb_swap()`: Swaps front and back buffers to display the rendered frame.
 - `width()` / `fb_width()`: Returns canvas width (960).
 - `height()` / `fb_height()`: Returns canvas height (540).
 - **Color Constants**: `COLOR_BLACK`, `COLOR_WHITE`, `COLOR_RED`, `COLOR_GREEN`, `COLOR_BLUE`, `COLOR_YELLOW`, `COLOR_CYAN`, `COLOR_MAGENTA`, `COLOR_TRANSPARENT`.
+- **Blit Flag Constants**: `BLIT_NONE` (`0`), `BLIT_FLIP_X` (`1`), `BLIT_FLIP_Y` (`2`), `BLIT_OPAQUE` (`4`).
 
 #### 4. `<AudioKit>` (Hardware Sound Synthesis & PCM Audio)
 - `tone(freq, ms)` / `play_tone(freq, ms)`: Generates a square-wave audio tone.
@@ -142,6 +150,41 @@ New `gc_poll` mask constants: `GC_LEFT_TRIGGER` / `PAD_LEFT_TRIGGER` = `0x1000`,
 For compatibility, left-stick movement still also sets D-pad bits, and triggers still also activate the legacy shoulder bits above 500. The new trigger bits and analog helpers distinguish trigger input from a bumper. Keyboard mappings keep analog values at zero. Without Controlify or a physical controller, these physical inputs read zero. Input clears on controller disconnect, screen close, reset, and power-off. Controlify cursor mode suppresses physical game input.
 
 See the [runnable controller example](examples/controller-inputs.n2) and [Assembly reference](../../assembly/reference.md#analog-axes-012).
+
+---
+
+#### 8. `<RomFS>` (Packaged Read-Only Asset Filesystem)
+`<RomFS>` lets N2 applications inspect and stream read-only assets embedded in `.scp` application bundles (`RMFS` v1). All path normalization, binary search lookup, file handles, seek cursors, and line/list buffering are compiled in pure N2 to Assembly and `SCBC` bytecode on the guest CPU (`RSIZE`, `RREAD`, `RBLKR`, `GALLOC`).
+
+- **Seek Origin Constants**:
+  - `ROMFS_SEEK_SET` (`0`): Seek relative to the beginning of the file.
+  - `ROMFS_SEEK_CUR` (`1`): Seek relative to the current read cursor.
+  - `ROMFS_SEEK_END` (`2`): Seek relative to the end of the file (use negative offsets such as `-2`).
+- **Discovery & Metadata**:
+  - `romfs_count()`: Returns the number of packaged RomFS files (`0` if no valid `RMFS` image is attached).
+  - `romfs_exists(path)`: Normalizes `path` (supports leading `/`, `\`, `.`, and `..`) and returns `1` if present, otherwise `0`.
+  - `romfs_file_size(path)`: Returns the byte size of `path`, or `-1` if missing.
+  - `romfs_name(index)`: Returns the normalized UTF-8 path string of entry `index` (or `""` if out of bounds).
+- **Streamed File Handles**:
+  - `romfs_open(path)`: Opens a read handle for `path` (`0` if not found).
+  - `romfs_close(handle)`: Invalidates and closes an open handle (`1` on success, `0` if invalid).
+  - `romfs_size(handle)`: Returns file size in bytes (`-1` if invalid handle).
+  - `romfs_tell(handle)`: Returns current cursor offset in bytes (`-1` if invalid handle).
+  - `romfs_eof(handle)`: Returns `1` if the cursor is at EOF (or invalid handle), otherwise `0`.
+  - `romfs_seek(handle, offset, origin)`: Moves the file cursor clamped to `[0, size]` and returns the new offset (`-1` on invalid handle/origin).
+  - `romfs_read_byte(handle)`: Reads and returns the next unsigned byte (`0..255`), or `-1` at EOF/invalid handle.
+  - `romfs_read_bytes(handle, dest_addr, count)`: Reads up to `count` unsigned bytes directly into guest RAM at `dest_addr` using `RBLKR`, returning bytes read (`-1` on invalid handle/address).
+  - `romfs_read_list(handle, count)`: Reads up to `count` unsigned bytes into a newly allocated N2 list (`[b0, b1, ...]`).
+  - `romfs_read_text(handle)`: Reads remaining bytes from the cursor to EOF as an N2 string.
+  - `romfs_read_line(handle)`: Reads up to the next `\n` (stripping trailing `\r`) and returns an N2 string.
+- **One-Shot Helpers & Raw Hardware Primitives**:
+  - `romfs_read_all_text(path)`: Opens `path`, reads the entire file as an N2 string, and closes the handle (`""` if missing).
+  - `romfs_read_all_bytes(path)`: Opens `path`, reads the entire file as an N2 byte list, and closes the handle (`[]` if missing).
+  - `romfs_raw_size()`: Returns the total byte size of the attached `RMFS` image (`RSIZE`).
+  - `romfs_raw_read(offset)`: Reads one raw unsigned byte from the attached `RMFS` image (`RREAD`).
+  - `romfs_raw_block_read(dest_addr, offset, count)`: Copies raw `RMFS` bytes directly into guest RAM at `dest_addr` (`RBLKR`).
+
+See [Application Packager (`scpack`)](packager.md) and the [runnable RomFS example](examples/romfs-assets.n2).
 
 ---
 

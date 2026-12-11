@@ -3,14 +3,16 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use crate::ast::*;
 use crate::lexer::Lexer;
 use crate::library::{
-    get_library, get_suggested_library_for_symbol, network_apis, normalize_lib_path, SymbolInfo,
-    SymbolType,
+    get_library, get_suggested_library_for_symbol, network_apis, normalize_lib_path, romfs_apis,
+    SymbolInfo, SymbolType,
 };
 use crate::parser::Parser;
 use crate::validator::is_valid_instruction;
 
 const NETWORK_N2_SOURCE: &str = include_str!("network.n2");
 const NETWORK_PREFIX: &str = "__net_";
+const ROMFS_N2_SOURCE: &str = include_str!("romfs.n2");
+const ROMFS_PREFIX: &str = "__rfs_";
 
 pub struct CodeGenerator {
     program: Program,
@@ -43,6 +45,10 @@ pub struct CodeGenerator {
     network_functions_set: HashSet<String>,
     network_link_queue: VecDeque<String>,
     linking_network_runtime: bool,
+    romfs_functions: Vec<String>,
+    romfs_functions_set: HashSet<String>,
+    romfs_link_queue: VecDeque<String>,
+    linking_romfs_runtime: bool,
 }
 
 impl CodeGenerator {
@@ -73,6 +79,10 @@ impl CodeGenerator {
             network_functions_set: HashSet::new(),
             network_link_queue: VecDeque::new(),
             linking_network_runtime: false,
+            romfs_functions: Vec::new(),
+            romfs_functions_set: HashSet::new(),
+            romfs_link_queue: VecDeque::new(),
+            linking_romfs_runtime: false,
         }
     }
 
@@ -150,10 +160,11 @@ impl CodeGenerator {
         self.emit_req("HLT", "HLT");
 
         self.link_network_runtime();
+        self.link_romfs_runtime();
         self.initialize_strings(string_initialization);
 
         if self.lines.iter().any(|l| l == "CALL _alloc") {
-            let heap_base = (6 + self.global_vars.len() + self.data_lines.len()).max(16384);
+            let heap_base = (12 + self.global_vars.len() + self.data_lines.len()).max(16384);
             self.lines
                 .insert(heap_initialization, format!("GALLOC 0, {}", heap_base));
             self.emit_label("_alloc");
@@ -168,6 +179,12 @@ impl CodeGenerator {
         self.emit("_tmp_b: DB 0");
         self.emit("_tmp_c: DB 0");
         self.emit("_tmp_d: DB 0");
+        self.emit("_tmp_e: DB 0");
+        self.emit("_tmp_f: DB 0");
+        self.emit("_tmp_g: DB 0");
+        self.emit("_tmp_h: DB 0");
+        self.emit("_tmp_i: DB 0");
+        self.emit("_tmp_j: DB 0");
         self.emit("_pcall_val: DB 0");
 
         let globals: Vec<String> = self.global_vars.iter().cloned().collect();
@@ -280,6 +297,83 @@ impl CodeGenerator {
         }
 
         self.linking_network_runtime = false;
+        self.imported_symbols = user_imports;
+    }
+
+    fn queue_romfs_function(&mut self, name: &str) {
+        if self.romfs_functions_set.insert(name.to_string()) {
+            self.romfs_functions.push(name.to_string());
+            self.romfs_link_queue.push_back(name.to_string());
+        }
+    }
+
+    fn link_romfs_runtime(&mut self) {
+        if self.romfs_link_queue.is_empty() {
+            return;
+        }
+        let path = "/siliconcraft/n2/romfs.n2";
+        let mut lexer = Lexer::new(ROMFS_N2_SOURCE, Some(path));
+        let tokens = match lexer.tokenize() {
+            Ok(t) => t,
+            Err(e) => {
+                self.errors.push(format!("RomFS runtime lexer error: {}", e));
+                return;
+            }
+        };
+        let mut parser = Parser::new(tokens, Some(path));
+        let program = match parser.parse() {
+            Ok(p) => p,
+            Err(e) => {
+                self.errors.push(format!("RomFS runtime parser error: {}", e));
+                return;
+            }
+        };
+        let mut functions: HashMap<String, FunctionDecl> = HashMap::new();
+        for stmt in program.statements {
+            if let Stmt::Function(func) = stmt {
+                if !func.name.starts_with(ROMFS_PREFIX)
+                    || functions.insert(func.name.clone(), func).is_some()
+                {
+                    self.errors
+                        .push("Invalid declaration in N2 RomFS runtime".to_string());
+                    return;
+                }
+            } else {
+                self.errors
+                    .push("Invalid declaration in N2 RomFS runtime".to_string());
+                return;
+            }
+        }
+
+        for name in functions.keys() {
+            if self.function_arities.contains_key(name) {
+                self.errors.push(format!(
+                    "Function name '{}' is reserved by the RomFS library",
+                    name
+                ));
+                return;
+            }
+        }
+
+        let user_imports = self.imported_symbols.clone();
+        if let Some(romfs_lib) = get_library("RomFS") {
+            self.imported_symbols.extend(romfs_lib);
+        }
+        if let Some(std_lib) = get_library("std") {
+            self.imported_symbols.extend(std_lib);
+        }
+        self.linking_romfs_runtime = true;
+
+        while let Some(name) = self.romfs_link_queue.pop_front() {
+            if let Some(func) = functions.get(&name).cloned() {
+                self.generate_function(&func);
+            } else {
+                self.errors
+                    .push(format!("Missing RomFS library function '{}'", name));
+            }
+        }
+
+        self.linking_romfs_runtime = false;
         self.imported_symbols = user_imports;
     }
 
@@ -1093,6 +1187,16 @@ impl CodeGenerator {
                 return;
             }
         }
+        if self.linking_romfs_runtime {
+            if name.starts_with(ROMFS_PREFIX) {
+                self.generate_romfs_runtime_call(name, args);
+                return;
+            }
+            if let Some(sym) = self.imported_symbols.get(name).cloned() {
+                self.generate_system_lib_call(&sym, args, line, col);
+                return;
+            }
+        }
         if self.class_field_offsets.contains_key(name) {
             self.generate_new(name, args);
             return;
@@ -1145,6 +1249,35 @@ impl CodeGenerator {
         }
     }
 
+    fn generate_romfs_runtime_call(&mut self, name: &str, args: &[Expr]) {
+        match name {
+            "__rfs_alloc" => {
+                self.generate_expression(&args[0]);
+                self.emit_req("CALL _alloc", "CALL");
+            }
+            "__rfs_peek" => {
+                self.generate_expression(&args[0]);
+                self.emit_req("MOV A, [A]", "MOV");
+            }
+            "__rfs_poke" => {
+                self.generate_expression(&args[0]);
+                self.emit_req("PUSH A", "PUSH");
+                self.generate_expression(&args[1]);
+                self.emit_req("POP B", "POP");
+                self.emit_req("MOV [B], A", "MOV");
+                self.emit_req("MOV A, 0", "MOV");
+            }
+            _ => {
+                for arg in args {
+                    self.generate_expression(arg);
+                    self.emit_req("PUSH A", "PUSH");
+                }
+                self.queue_romfs_function(name);
+                self.emit_req(&format!("CALL fn_{}", name), "CALL");
+            }
+        }
+    }
+
     fn generate_http_helper(
         &mut self,
         name: &str,
@@ -1190,6 +1323,29 @@ impl CodeGenerator {
         self.emit_req(&format!("CALL fn_{}", target), "CALL");
     }
 
+    fn generate_romfs_helper(
+        &mut self,
+        name: &str,
+        arity: usize,
+        args: &[Expr],
+        line: usize,
+        col: usize,
+    ) {
+        let loc = format!("Line {}:{}: ", line, col);
+        if args.len() != arity {
+            self.errors
+                .push(format!("{}{} expects {} arguments", loc, name, arity));
+            return;
+        }
+        for arg in args {
+            self.generate_expression(arg);
+            self.emit_req("PUSH A", "PUSH");
+        }
+        let target = format!("{}{}", ROMFS_PREFIX, name);
+        self.queue_romfs_function(&target);
+        self.emit_req(&format!("CALL fn_{}", target), "CALL");
+    }
+
     fn generate_system_lib_call(
         &mut self,
         symbol: &SymbolInfo,
@@ -1211,6 +1367,10 @@ impl CodeGenerator {
 
         if let Some(api) = network_apis().get(name) {
             self.generate_http_helper(name, api.arity, api.callback_arity, args, line, col);
+            return;
+        }
+        if let Some(&arity) = romfs_apis().get(name) {
+            self.generate_romfs_helper(name, arity, args, line, col);
             return;
         }
 
@@ -1471,9 +1631,35 @@ impl CodeGenerator {
                     self.emit_req("FBGET A, A, B", "FBGET");
                 }
             }
-            "fb_rect" | "draw_rect" => self.emit_five_arg_gfx(args, "FBRECT"),
-            "fb_line" | "draw_line" => self.emit_five_arg_gfx(args, "FBLINE"),
-            "fb_blit" | "blit" => self.emit_five_arg_gfx(args, "FBLIT"),
+            "fb_rect" | "draw_rect" => self.emit_n_arg_gfx(args, 5, "FBRECT"),
+            "fb_line" | "draw_line" => self.emit_n_arg_gfx(args, 5, "FBLINE"),
+            "fb_blit" | "blit" => self.emit_n_arg_gfx(args, 5, "FBLIT"),
+            "fb_scroll" | "scroll_rect" => self.emit_n_arg_gfx(args, 6, "FBSCROLL"),
+            "fb_scroll_fill" | "scroll_rect_fill" => self.emit_n_arg_gfx(args, 7, "FBSCROLL"),
+            "fb_copy" | "copy_rect" => self.emit_n_arg_gfx(args, 6, "FBCOPY_RECT"),
+            "fb_clip" | "set_clip" => self.emit_n_arg_gfx(args, 4, "FBCLIP"),
+            "fb_reset_clip" | "reset_clip" => self.emit_req("FBCLIP", "FBCLIP"),
+            "fb_blit_ex" | "blit_ex" => self.emit_n_arg_gfx(args, 11, "FBLITX"),
+            "fb_blit_scaled" | "blit_scaled" => {
+                if args.len() >= 8 {
+                    for a in &args[..8] {
+                        self.generate_expression(a);
+                        self.emit_req("PUSH A", "PUSH");
+                    }
+                    self.emit_req("POP [_tmp_g]", "POP");
+                    self.emit_req("POP [_tmp_f]", "POP");
+                    self.emit_req("POP [_tmp_e]", "POP");
+                    self.emit_req("POP [_tmp_d]", "POP");
+                    self.emit_req("POP [_tmp_c]", "POP");
+                    self.emit_req("POP [_tmp_b]", "POP");
+                    self.emit_req("POP [_tmp_a]", "POP");
+                    self.emit_req("POP A", "POP");
+                    self.emit_req(
+                        "FBLITX A, [_tmp_a], [_tmp_b], [_tmp_c], [_tmp_d], [_tmp_e], 0, 0, [_tmp_e], [_tmp_f], [_tmp_g]",
+                        "FBLITX",
+                    );
+                }
+            }
             "tone" | "play_tone" => {
                 if args.len() >= 2 {
                     self.generate_expression(&args[0]);
@@ -1570,6 +1756,9 @@ impl CodeGenerator {
             | "note_block_play_instrument" => {
                 self.generate_peripheral_instruction(name, symbol.arity, args, line, col)
             }
+            "romfs_raw_size" | "romfs_raw_read" | "romfs_raw_block_read" => {
+                self.generate_romfs_instruction(name, symbol.arity, args, line, col)
+            }
             "read_key" | "get_key" => self.emit_req("INPAD A, -1", "INPAD"),
             "peek_key" => self.emit_req("INPAD A, -2", "INPAD"),
             "key_available" | "has_key" => {
@@ -1644,22 +1833,25 @@ impl CodeGenerator {
         }
     }
 
-    fn emit_five_arg_gfx(&mut self, args: &[Expr], opcode: &str) {
-        if args.len() >= 5 {
-            for a in &args[..5] {
-                self.generate_expression(a);
-                self.emit_req("PUSH A", "PUSH");
-            }
-            self.emit_req("POP [_tmp_d]", "POP");
-            self.emit_req("POP [_tmp_c]", "POP");
-            self.emit_req("POP [_tmp_b]", "POP");
-            self.emit_req("POP [_tmp_a]", "POP");
-            self.emit_req("POP A", "POP");
-            self.emit_req(
-                &format!("{} A, [_tmp_a], [_tmp_b], [_tmp_c], [_tmp_d]", opcode),
-                opcode,
-            );
+    fn emit_n_arg_gfx(&mut self, args: &[Expr], count: usize, opcode: &str) {
+        if args.len() < count {
+            return;
         }
+        for a in &args[..count] {
+            self.generate_expression(a);
+            self.emit_req("PUSH A", "PUSH");
+        }
+        for i in (1..count).rev() {
+            let slot = (b'a' + (i as u8 - 1)) as char;
+            self.emit_req(&format!("POP [_tmp_{}]", slot), "POP");
+        }
+        self.emit_req("POP A", "POP");
+        let mut instr = format!("{} A", opcode);
+        for i in 1..count {
+            let slot = (b'a' + (i as u8 - 1)) as char;
+            instr.push_str(&format!(", [_tmp_{}]", slot));
+        }
+        self.emit_req(&instr, opcode);
     }
 
     fn generate_network_instruction(
@@ -1796,6 +1988,51 @@ impl CodeGenerator {
                 let arg1 = if args.len() >= 3 { "C" } else { "0" };
                 self.emit_req(&format!("{} A, A, {}, {}, {}", opcode, m, arg0, arg1), opcode);
             }
+        }
+    }
+
+    fn generate_romfs_instruction(
+        &mut self,
+        name: &str,
+        arity: usize,
+        args: &[Expr],
+        line: usize,
+        col: usize,
+    ) {
+        if args.len() != arity {
+            self.errors.push(format!(
+                "Line {}:{}: {} expects {} arguments",
+                line, col, name, arity
+            ));
+            return;
+        }
+        match name {
+            "romfs_raw_size" => self.emit_req("RSIZE A", "RSIZE"),
+            "romfs_raw_read" => {
+                self.generate_expression(&args[0]);
+                self.emit_req("RREAD A, A", "RREAD");
+            }
+            "romfs_raw_block_read" => {
+                self.generate_expression(&args[0]);
+                self.emit_req("PUSH A", "PUSH");
+                self.generate_expression(&args[1]);
+                self.emit_req("PUSH A", "PUSH");
+                self.generate_expression(&args[2]);
+                self.emit_req("MOV C, A", "MOV");
+                self.emit_req("POP B", "POP");
+                self.emit_req("POP A", "POP");
+                self.emit_req("RBLKR A, B, C", "RBLKR");
+                let id = self.next_label_id();
+                let fail = format!("_rblkr_z_{}", id);
+                let done = format!("_rblkr_d_{}", id);
+                self.emit_req(&format!("JZ {}", fail), "JZ");
+                self.emit_req("MOV A, 1", "MOV");
+                self.emit_req(&format!("JMP {}", done), "JMP");
+                self.emit_label(&fail);
+                self.emit_req("MOV A, 0", "MOV");
+                self.emit_label(&done);
+            }
+            _ => {}
         }
     }
 
@@ -1993,11 +2230,29 @@ impl CodeGenerator {
         match expr {
             Expr::String { .. } => true,
             Expr::SystemCall { symbol, .. } => {
-                matches!(symbol.name.as_str(), "http_text" | "http_body" | "peripheral_text")
+                matches!(
+                    symbol.name.as_str(),
+                    "http_text"
+                        | "http_body"
+                        | "peripheral_text"
+                        | "romfs_name"
+                        | "romfs_read_text"
+                        | "romfs_read_line"
+                        | "romfs_read_all_text"
+                )
             }
             Expr::Call { callee, .. } => {
                 self.imported_symbols.contains_key(callee)
-                    && matches!(callee.as_str(), "http_text" | "http_body" | "peripheral_text")
+                    && matches!(
+                        callee.as_str(),
+                        "http_text"
+                            | "http_body"
+                            | "peripheral_text"
+                            | "romfs_name"
+                            | "romfs_read_text"
+                            | "romfs_read_line"
+                            | "romfs_read_all_text"
+                    )
             }
             _ => false,
         }

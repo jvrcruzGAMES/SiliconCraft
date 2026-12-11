@@ -172,7 +172,8 @@ public class SocManufacturerBlockEntity extends BaseMachineBlockEntity {
                         totalRam,
                         romData.bytecode(),
                         false,
-                        storageCap
+                        storageCap,
+                        romData.romfs()
                 ));
 
                 ItemStack out = itemHandler.getStackInSlot(8);

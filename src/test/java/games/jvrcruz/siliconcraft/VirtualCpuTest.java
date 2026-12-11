@@ -23,7 +23,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -45,7 +45,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -65,7 +65,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -85,7 +85,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -110,7 +110,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
 
         // Run until sleep (6 instructions: MOV, OUTC, MOV, OUTC, MOV, OUTC)
@@ -141,7 +141,7 @@ public class VirtualCpuTest {
                 "OUTC A"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
 
         // Step 4 times ('J', 'T')
@@ -175,7 +175,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         assertFalse(cpu.hasNvme());
         assertEquals(0, cpu.getStorageSize());
         assertEquals(256, cpu.getRam().length);
@@ -216,7 +216,7 @@ public class VirtualCpuTest {
         );
 
         // Configure with 512KB storage = 524,288 bytes
-        cpu.configure(isa, 256, code, false, 512);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 512);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -258,7 +258,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -279,7 +279,7 @@ public class VirtualCpuTest {
     @Test
     public void testFramebufferLineWithExtremeCoordinates() {
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(Set.of("FBLINE", "HLT"), 256, List.of(
+        TestScc.configureCpu(cpu, Set.of("FBLINE", "HLT"), 256, List.of(
                 "FBLINE -2147483648, -2147483648, 2147483647, 2147483647, 0xFF0000",
                 "FBLINE 2147483647, 10, -2147483648, 10, 0x00FF00",
                 "HLT"
@@ -312,7 +312,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -334,7 +334,7 @@ public class VirtualCpuTest {
                 "ASTAT B",
                 "HLT"
         );
-        cpu.configure(isa, 256, toneCode, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, toneCode, false, 0);
         cpu.powerOn();
         cpu.tick(100);
         assertEquals(800, cpu.getRegB(), "Tone + pause should populate 800 audio buffer samples");
@@ -374,7 +374,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
 
         // Setup 3 separate drives
         byte[] drv0 = new byte[64];
@@ -418,7 +418,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -445,7 +445,7 @@ public class VirtualCpuTest {
                 "IRET"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -463,7 +463,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 64, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 64, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -489,7 +489,7 @@ public class VirtualCpuTest {
                 "IRET"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(50); // Run until looping in wait_key
 
@@ -529,7 +529,7 @@ public class VirtualCpuTest {
                 "IRET"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(20);
 
@@ -579,7 +579,7 @@ public class VirtualCpuTest {
                 "IRET"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
 
         // Run until CLI has executed
@@ -612,7 +612,7 @@ public class VirtualCpuTest {
                 "IRET"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(50);
 
@@ -638,7 +638,7 @@ public class VirtualCpuTest {
                 "JMP loop"
         );
 
-        cpu.configure(isa, 256, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, code, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 
@@ -671,9 +671,9 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, bootloader, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, bootloader, false, 0);
         cpu.setStorageDrive(1, new byte[512]);
-        cpu.setDriveProgram(1, osKernel);
+        TestScc.setDriveProgram(cpu, 1, osKernel);
 
         cpu.powerOn();
         cpu.tick(50);
@@ -685,7 +685,7 @@ public class VirtualCpuTest {
     }
 
     @Test
-    public void testSExecBinaryStorageUtf8() {
+    public void testSExecRawBytecodeInDriveAndRejectsPlainText() {
         VirtualCpu cpu = new VirtualCpu();
         Set<String> isa = Set.of("MOV", "INC", "SEXEC", "HLT");
 
@@ -695,20 +695,34 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 256, bootloader, false, 0);
+        TestScc.configureCpu(cpu, isa, 256, bootloader, false, 0);
 
-        // Write UTF-8 assembly program into Drive 0's binary storage
-        String programText = "INC C\nHLT\n";
-        byte[] bytes = programText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] driveData = new byte[256];
-        System.arraycopy(bytes, 0, driveData, 0, bytes.length);
+        // Write compiled SCBC binary into Drive 0's raw storage array
+        byte[] binary = TestScc.assemble(List.of("INC C", "HLT")).bytecode();
+        byte[] driveData = new byte[Math.max(256, binary.length)];
+        System.arraycopy(binary, 0, driveData, 0, binary.length);
         cpu.setStorageDrive(0, driveData);
 
         cpu.powerOn();
         cpu.tick(50);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState());
-        assertEquals(100, cpu.getRegC(), "Program loaded from UTF-8 binary storage should increment C from 99 to 100");
+        assertEquals(100, cpu.getRegC(), "Program loaded from binary storage should increment C from 99 to 100");
+
+        // Plain uncompiled UTF-8 assembly text in raw drive storage should fail with an unhandled exception
+        VirtualCpu textCpu = new VirtualCpu();
+        TestScc.configureCpu(textCpu, isa, 256, bootloader, false, 0);
+        byte[] textBytes = "INC C\nHLT\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] textDrive = new byte[256];
+        System.arraycopy(textBytes, 0, textDrive, 0, textBytes.length);
+        textCpu.setStorageDrive(0, textDrive);
+
+        textCpu.powerOn();
+        textCpu.tick(50);
+
+        assertEquals(VirtualCpu.State.ERROR, textCpu.getState());
+        assertTrue(textCpu.getErrorMessage().contains("No executable program on storage drive 0"),
+                textCpu.getErrorMessage());
     }
 
     @Test
@@ -728,7 +742,7 @@ public class VirtualCpuTest {
         );
 
         // 1 module of 1024 KB = 1048576 bytes
-        cpu.configure(isa, 1024 * 1024, code, true, 0);
+        TestScc.configureCpu(cpu, isa, 1024 * 1024, code, true, 0);
         assertEquals(1048576, cpu.getRam().length, "RAM should be 1024 KB = 1048576 bytes");
 
         // Dynamically upgrade to 4 modules = 4096 KB = 4194304 bytes
@@ -761,7 +775,7 @@ public class VirtualCpuTest {
                 "HLT"
         );
 
-        cpu.configure(isa, 1024 * 1024, code, true, 0);
+        TestScc.configureCpu(cpu, isa, 1024 * 1024, code, true, 0);
         cpu.powerOn();
         cpu.tick(10);
 
@@ -786,7 +800,7 @@ public class VirtualCpuTest {
                 "IRET"
         );
 
-        cpu.configure(isa, 1024, code, false, 0);
+        TestScc.configureCpu(cpu, isa, 1024, code, false, 0);
         cpu.powerOn();
         cpu.tick(20);
 
@@ -811,7 +825,7 @@ public class VirtualCpuTest {
     void testCompressedRamPersistence() {
         VirtualCpu cpu = new VirtualCpu();
         int ramSize = 1024 * 1024; // 1M ints = 4MB
-        cpu.configure(Set.of("MOV", "HLT"), ramSize, List.of("HLT"), false, 0);
+        TestScc.configureCpu(cpu, Set.of("MOV", "HLT"), ramSize, List.of("HLT"), false, 0);
 
         int[] ram = cpu.getRam();
         ram[0] = 0x12345678;
@@ -827,7 +841,7 @@ public class VirtualCpuTest {
         assertTrue(compressed.length < 5000, "Compressed sparse 4MB RAM should be under 5KB, was " + compressed.length);
 
         VirtualCpu targetCpu = new VirtualCpu();
-        targetCpu.configure(Set.of("MOV", "HLT"), 256, List.of("HLT"), false, 0);
+        TestScc.configureCpu(targetCpu, Set.of("MOV", "HLT"), 256, List.of("HLT"), false, 0);
         targetCpu.loadCompressedRam(compressed);
 
         assertEquals(ramSize, targetCpu.getRam().length);
@@ -849,7 +863,7 @@ public class VirtualCpuTest {
             }
         }
         VirtualCpu targetCpu = new VirtualCpu();
-        targetCpu.configure(Set.of("MOV", "HLT"), 256, List.of("HLT"), false, 0);
+        TestScc.configureCpu(targetCpu, Set.of("MOV", "HLT"), 256, List.of("HLT"), false, 0);
         targetCpu.loadCompressedRam(baos.toByteArray());
 
         assertEquals(512, targetCpu.getRam().length);
@@ -861,7 +875,7 @@ public class VirtualCpuTest {
     @Test
     void testLoadProgramImageAndStatePreservation() {
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(Set.of("MOV", "ADD", "HLT"), 1024, List.of("MOV A, 1", "HLT"), false, 0);
+        TestScc.configureCpu(cpu, Set.of("MOV", "ADD", "HLT"), 1024, List.of("MOV A, 1", "HLT"), false, 0);
         cpu.getRam()[50] = 999;
         cpu.setPc(5);
         cpu.setRegA(111);
@@ -875,8 +889,8 @@ public class VirtualCpuTest {
         cpu.setDataStack(List.of(77, 88));
         cpu.setIvt(java.util.Map.of(14, 10));
 
-        // Load new program image without reset
-        cpu.loadProgramImage(List.of("start:", "ADD A, 1", "HLT"));
+        // Load new binary image without reset
+        cpu.loadBinaryImage(TestScc.assemble(List.of("start:", "ADD A, 1", "HLT")).bytecode());
 
         // All state, registers, stacks, and RAM must remain intact
         assertEquals(999, cpu.getRam()[50]);

@@ -26,6 +26,7 @@ The alias is local to the importing file. Two aliases for the same file share it
    - `import <DeviceKit>` (Storage drives & peripherals)
    - `import <GameController>` (Gamepad input & analog axes)
    - `import <Network>` (HTTP client, HTTP server routes, TCP, UDP, WebSockets)
+   - `import <RomFS>` (Read-only assets packaged in `.scp` bundles via `scpack`)
    - *Tip*: Libraries like `<Glass>` are only linked if imported, saving bytecode and memory.
 2. **Local Project Files (`"..."`)**: Used for your own modular `.n2` files and directories:
    - `import "entities/player.n2"`
@@ -35,11 +36,11 @@ The alias is local to the importing file. Two aliases for the same file share it
 ### Project Entrypoint
 The project entrypoint file defaults to `main.n2` (or `entry.n2`, `start.n2`, `index.n2`), or can be specified explicitly with `scc <DIR> --entry <file>`.
 
-### Compiling and Importing (`.sc`)
-1. Compile your project directory with `scc` (or via **Make** / **CMake** — see [External N2 Compiler (`scc`)](compiler.md)) to produce a `.sc` package.
-2. Open the **Project Manager** block in Minecraft and click **+ Add .sc** to upload the `.sc` file.
+### Compiling, Packaging & Importing (`.sc` / `.scp`)
+1. Compile your project directory with `scc` (or via **Make** / **CMake** — see [External N2 Compiler (`scc`)](compiler.md)) to produce a `.sc` binary, or bundle code and assets together using [`scpack`](packager.md) (`package.toml` + `romfs/`) to produce a `.scp` application bundle.
+2. Open the **Project Manager** block in Minecraft and click **+ Import** to upload the `.sc` or `.scp` file.
 3. Burn the program onto a ROM Chip or Storage Drive in the **Programmer**.
 
 > N1 (`.n`) was discontinued in SiliconCraft 0.2.0. Existing `.n` files must be migrated to N2 (`.n2`).
 
-[External compiler, Make & CMake](compiler.md) · [Chapter contents](README.md)
+[External compiler, Make & CMake](compiler.md) · [Application packager (`scpack`)](packager.md) · [Chapter contents](README.md)

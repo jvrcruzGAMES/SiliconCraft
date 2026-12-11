@@ -9,12 +9,13 @@ import games.jvrcruz.siliconcraft.compat.jei.recipe.ChipForgeJeiRecipe;
 import games.jvrcruz.siliconcraft.compat.jei.recipe.ComputerAssemblyJeiRecipe;
 import games.jvrcruz.siliconcraft.compat.jei.recipe.MemoryForgeJeiRecipe;
 import games.jvrcruz.siliconcraft.compat.jei.recipe.SocManufacturerJeiRecipe;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
 import games.jvrcruz.siliconcraft.data.*;
 import games.jvrcruz.siliconcraft.init.CreativeHardwareItems;
 import games.jvrcruz.siliconcraft.init.ModBlocks;
 import games.jvrcruz.siliconcraft.init.ModDataComponents;
 import games.jvrcruz.siliconcraft.init.ModItems;
+import games.jvrcruz.siliconcraft.vm.BinaryBytecode;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
 import mezz.jei.api.ingredients.subtypes.ISubtypeInterpreter;
@@ -108,8 +109,8 @@ public class SiliconCraftJeiPlugin implements IModPlugin {
                 starterArch
         ));
 
-        // Complete 61-instruction RISC CPU
-        List<String> fullArch = InstructionValidator.ALL_INSTRUCTIONS;
+        // Complete RISC CPU
+        List<String> fullArch = InstructionSet.ALL_INSTRUCTIONS;
         int fullCount = fullArch.size();
         ItemStack fullWriteup = new ItemStack(ModItems.ARCHITECTURE_WRITEUP.get());
         fullWriteup.set(ModDataComponents.ARCHITECTURE_DATA.get(), new ArchitectureData("Silicon-" + fullCount, fullArch));
@@ -197,8 +198,8 @@ public class SiliconCraftJeiPlugin implements IModPlugin {
         // --- SoC Manufacturer Recipes ---
         List<SocManufacturerJeiRecipe> socRecipes = new ArrayList<>();
 
-        // Sample BIOS ROM
-        byte[] sampleBios = games.jvrcruz.siliconcraft.compiler.Assembler.assemble(List.of("MOV A, 1", "OUT A", "HLT")).bytecode();
+        // Sample BIOS ROM ("MOV A, 1", "OUT A", "HLT")
+        byte[] sampleBios = encodeSampleBios();
         ItemStack biosRom = new ItemStack(ModItems.ROM.get());
         biosRom.set(ModDataComponents.ROM_DATA.get(), new RomData(sampleBios));
 
@@ -277,12 +278,6 @@ public class SiliconCraftJeiPlugin implements IModPlugin {
                 Component.translatable("jei.siliconcraft.info.programmer"));
         registration.addIngredientInfo(ModBlocks.PROJECT_MANAGER.get(),
                 Component.translatable("jei.siliconcraft.info.project_manager"));
-        registration.addIngredientInfo(ModBlocks.CODE_COMPILER.get(),
-                Component.translatable("jei.siliconcraft.info.code_compiler"));
-        registration.addIngredientInfo(ModBlocks.PROJECT_COMPILER.get(),
-                Component.translatable("jei.siliconcraft.info.project_compiler"));
-        registration.addIngredientInfo(ModBlocks.ASSEMBLY_WRITER.get(),
-                Component.translatable("jei.siliconcraft.info.assembly_writer"));
         registration.addIngredientInfo(ModBlocks.COMPUTER_CASE.get(),
                 Component.translatable("jei.siliconcraft.info.computer_case"));
         registration.addIngredientInfo(ModBlocks.COMPUTER.get(),
@@ -304,5 +299,33 @@ public class SiliconCraftJeiPlugin implements IModPlugin {
     public void registerGuiHandlers(IGuiHandlerRegistration registration) {
         // Do not add recipe click areas over machine processing buttons ("Forge", "Assemble SoC")
         // to prevent JEI from intercepting button clicks with "Show all recipes".
+    }
+
+    private static byte[] encodeSampleBios() {
+        List<BinaryBytecode.ExtOperand> ext = new ArrayList<>();
+        long[] code = new long[] {
+                BinaryBytecode.encodeInstruction(
+                        BinaryBytecode.OP_MOV,
+                        List.of(
+                                new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_A, 0),
+                                new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_IMM, 0, 1)
+                        ),
+                        0,
+                        ext
+                ),
+                BinaryBytecode.encodeInstruction(
+                        BinaryBytecode.OP_OUT,
+                        List.of(new BinaryBytecode.ExtOperand(BinaryBytecode.MODE_REG, BinaryBytecode.REG_A, 0)),
+                        1,
+                        ext
+                ),
+                BinaryBytecode.encodeInstruction(BinaryBytecode.OP_HLT, List.of(), 0, ext)
+        };
+        return BinaryBytecode.encodeScbc(new BinaryBytecode.ProgramImage(
+                code,
+                new String[0],
+                ext.toArray(new BinaryBytecode.ExtOperand[0]),
+                List.of()
+        ));
     }
 }

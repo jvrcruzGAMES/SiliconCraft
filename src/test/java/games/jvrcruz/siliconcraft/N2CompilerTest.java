@@ -1,8 +1,6 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
-import games.jvrcruz.siliconcraft.compiler.n2.N2Compiler;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import org.junit.jupiter.api.Test;
 
@@ -15,7 +13,7 @@ public class N2CompilerTest {
 
     private VirtualCpu runCpu(byte[] bytecode, int maxSteps) {
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, bytecode, false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, bytecode, false, 0);
         cpu.powerOn();
         for (int i = 0; i < maxSteps && cpu.getState() == VirtualCpu.State.RUNNING; i++) {
             cpu.step();
@@ -25,7 +23,7 @@ public class N2CompilerTest {
 
     @Test
     void collectsTemporaryObjectsInASmallHeap() {
-        var compiled = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <std>
 
                 class Node {
@@ -54,11 +52,10 @@ public class N2CompilerTest {
                 end
                 """);
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.requiredInstructions().contains("GALLOC"));
+        assertTrue(compiled.requiredInstructions().contains("GALLOC"));
 
         var cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 16512, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 16512, compiled.bytecode(), false, 0);
         cpu.powerOn();
         for (int cycle = 0; cycle < 250 && cpu.getState() == VirtualCpu.State.RUNNING; cycle++) {
             cpu.tick(1000);
@@ -85,14 +82,11 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "N2 compilation should succeed: " + result.errors());
         assertFalse(result.assembly().isEmpty());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembler should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 500);
+        VirtualCpu cpu = runCpu(result.bytecode(), 500);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), "CPU Error: " + cpu.getErrorMessage());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("Player initiated")),
@@ -126,13 +120,10 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "Compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 1000);
+        VirtualCpu cpu = runCpu(result.bytecode(), 1000);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("12")),
@@ -157,13 +148,10 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "Compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 500);
+        VirtualCpu cpu = runCpu(result.bytecode(), 500);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("contents")),
@@ -184,13 +172,10 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "Compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 500);
+        VirtualCpu cpu = runCpu(result.bytecode(), 500);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("20")),
@@ -209,13 +194,10 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "Compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 500);
+        VirtualCpu cpu = runCpu(result.bytecode(), 500);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("4")),
@@ -248,13 +230,10 @@ public class N2CompilerTest {
                 )
         );
 
-        N2Compiler.CompileResult result = N2Compiler.compileProject(files, "main.n2");
+        TestScc.CompileResult result = TestScc.compileN2Project(files, "main.n2");
         assertTrue(result.success(), "Project compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 800);
+        VirtualCpu cpu = runCpu(result.bytecode(), 800);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), "CPU Error: " + cpu.getErrorMessage());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("Steve")),
@@ -263,7 +242,7 @@ public class N2CompilerTest {
 
     @Test
     void bundledLibraryAliasWorksInAStandaloneProgram() {
-        var result = N2Compiler.compile("""
+        var result = TestScc.compileN2("""
                 import <std> as Console
                 import <DeviceKit> as Device
                 func main()
@@ -272,16 +251,14 @@ public class N2CompilerTest {
                 end
                 """);
         assertTrue(result.success(), result.errors().toString());
-        var assembled = Assembler.assemble(result.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        var cpu = runCpu(assembled.bytecode(), 800);
+        var cpu = runCpu(result.bytecode(), 800);
         assertTrue(cpu.getTerminalOutput().contains("2"));
         var request = cpu.getPeripheralBus().pendingRequest();
         assertNotNull(request);
         assertEquals(2, request.side());
         assertTrue(result.requiredInstructions().contains("PWRAP"));
 
-        var unqualified = N2Compiler.compile("import <DeviceKit> as Device\nperipheral_wrap(2)");
+        var unqualified = TestScc.compileN2("import <DeviceKit> as Device\nperipheral_wrap(2)");
         assertFalse(unqualified.success());
     }
 
@@ -297,11 +274,9 @@ public class N2CompilerTest {
                     return Library.PERIPHERAL_NORTH
                 end
                 """.lines().toList());
-        var result = N2Compiler.compileProject(files, "main.n2");
+        var result = TestScc.compileN2Project(files, "main.n2");
         assertTrue(result.success(), result.errors().toString());
-        var assembled = Assembler.assemble(result.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        assertTrue(runCpu(assembled.bytecode(), 800).getTerminalOutput().contains("2"));
+        assertTrue(runCpu(result.bytecode(), 800).getTerminalOutput().contains("2"));
     }
 
     @Test
@@ -330,11 +305,9 @@ public class N2CompilerTest {
                 "modules/step.n2", List.of("func step()", "return 2", "end"),
                 "other.n2", List.of("global count = 90", "func bump()", "count += 1", "return count", "end")
         );
-        var result = N2Compiler.compileProject(files, "main.n2");
+        var result = TestScc.compileN2Project(files, "main.n2");
         assertTrue(result.success(), result.errors().toString());
-        var assembled = Assembler.assemble(result.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        var cpu = runCpu(assembled.bytecode(), 800);
+        var cpu = runCpu(result.bytecode(), 800);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
         assertEquals(List.of("42", "42", "91", "[EXECUTION HALTED]"), cpu.getTerminalOutput());
     }
@@ -359,11 +332,9 @@ public class N2CompilerTest {
                     end
                 }
                 """.lines().toList());
-        var result = N2Compiler.compileProject(files, "main.n2");
+        var result = TestScc.compileN2Project(files, "main.n2");
         assertTrue(result.success(), result.errors().toString());
-        var assembled = Assembler.assemble(result.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        var cpu = runCpu(assembled.bytecode(), 800);
+        var cpu = runCpu(result.bytecode(), 800);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
         assertTrue(cpu.getTerminalOutput().contains("18"));
     }
@@ -372,7 +343,7 @@ public class N2CompilerTest {
     void moduleAliasReportsAnUnknownExportInTheImportingFile() {
         var files = Map.of("main.n2", List.of("import \"helper\" as Helper", "Helper.missing()"),
                 "helper.n2", List.of("global value = 1"));
-        var result = N2Compiler.compileProject(files, "main.n2");
+        var result = TestScc.compileN2Project(files, "main.n2");
         assertFalse(result.success());
         assertTrue(result.errors().stream().anyMatch(error -> error.contains("main.n2") && error.contains("missing")), result.errors().toString());
     }
@@ -386,7 +357,7 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(invalidCode);
+        TestScc.CompileResult result = TestScc.compileN2(invalidCode);
         assertFalse(result.success(), "Should reject non-system import using angle brackets");
         assertTrue(result.errors().stream().anyMatch(e -> e.contains("quotes") || e.contains("system")),
                 "Error should suggest using quotes: " + result.errors());
@@ -411,13 +382,10 @@ public class N2CompilerTest {
                 )
         );
 
-        N2Compiler.CompileResult result = N2Compiler.compileProject(files, "main.n2");
+        TestScc.CompileResult result = TestScc.compileN2Project(files, "main.n2");
         assertTrue(result.success(), "Project compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 500);
+        VirtualCpu cpu = runCpu(result.bytecode(), 500);
 
         assertEquals(VirtualCpu.State.HALTED, cpu.getState());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("42")),
@@ -444,13 +412,10 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "Compilation should succeed with new library names: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 1000);
+        VirtualCpu cpu = runCpu(result.bytecode(), 1000);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), "CPU Error: " + cpu.getErrorMessage());
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("10")), "Should output clamped value 10");
         assertTrue(cpu.getTerminalOutput().stream().anyMatch(l -> l.contains("5")), "Should output sqrt 5");
@@ -476,14 +441,11 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "Compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, asmResult.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, result.bytecode(), false, 0);
         cpu.powerOn();
         cpu.queueKeyboardInterrupt(65); // ASCII 'A'
         cpu.setPadState(0, 0x0040); // GC_BUTTON_SOUTH / PAD_B pressed
@@ -523,16 +485,73 @@ public class N2CompilerTest {
                 end
                 """;
 
-        N2Compiler.CompileResult result = N2Compiler.compile(code);
+        TestScc.CompileResult result = TestScc.compileN2(code);
         assertTrue(result.success(), "Compilation should succeed: " + result.errors());
 
-        Assembler.AssemblerResult asmResult = Assembler.assemble(result.assembly());
-        assertTrue(asmResult.success(), "Assembly should succeed: " + asmResult.errors());
-
-        VirtualCpu cpu = runCpu(asmResult.bytecode(), 2000);
+        VirtualCpu cpu = runCpu(result.bytecode(), 2000);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), "CPU Error: " + cpu.getErrorMessage());
         List<String> out = cpu.getTerminalOutput();
         assertTrue(out.stream().anyMatch(l -> l.contains("20")), "Successful pcall should return 20: " + out);
         assertTrue(out.stream().anyMatch(l -> l.contains("404")), "Failed pcall with error(404) should unpack 404: " + out);
+    }
+
+    @Test
+    public void testGlassScrollCopyClipAndExtendedBlit() {
+        String code = """
+                import <Glass>
+
+                func main()
+                    fb_mode(1)
+                    fb_clear(COLOR_BLACK)
+
+                    // Paint a stripe on the left and scroll it right with custom fill color
+                    fb_rect(20, 20, 4, 8, COLOR_GREEN)
+                    fb_scroll_fill(20, 20, 20, 8, 6, 0, COLOR_RED)
+
+                    // Copy scrolled stripe cleanly using copy_rect
+                    fb_copy(26, 20, 4, 8, 50, 20)
+
+                    // Verify clip bounds protect exterior pixels
+                    fb_clip(60, 60, 4, 4)
+                    fb_rect(58, 58, 10, 10, COLOR_CYAN)
+                    fb_reset_clip()
+
+                    // Allocate 2x2 sprite in RAM: [transparent, white; blue, green] (N2 lists store elements at +2)
+                    local sprite = [COLOR_TRANSPARENT, COLOR_WHITE, COLOR_BLUE, COLOR_GREEN]
+                    fb_rect(100, 100, 8, 8, COLOR_YELLOW)
+                    fb_blit_scaled(100, 100, 4, 4, sprite + 2, 2, 2, BLIT_NONE)
+                    fb_blit_ex(120, 100, 2, 2, sprite + 2, 2, 0, 0, 2, 2, BLIT_FLIP_X | BLIT_OPAQUE)
+                    fb_swap()
+                end
+                """;
+
+        TestScc.CompileResult result = TestScc.compileN2(code);
+        assertTrue(result.success(), "Compilation should succeed: " + result.errors());
+
+        VirtualCpu cpu = runCpu(result.bytecode(), 4000);
+        assertEquals(VirtualCpu.State.HALTED, cpu.getState(), "CPU Error: " + cpu.getErrorMessage());
+
+        int[] fb = cpu.getFramebuffer();
+        // Exposed left strip [20..26, 20..28] filled with COLOR_RED (0xFFFF0000)
+        assertEquals(0xFFFF0000, fb[20 * VirtualCpu.FB_WIDTH + 20]);
+        // Shifted green stripe [26..30, 20..28] is COLOR_GREEN (0xFF00FF00)
+        assertEquals(0xFF00FF00, fb[20 * VirtualCpu.FB_WIDTH + 26]);
+        // Copied stripe at x=50 is COLOR_GREEN
+        assertEquals(0xFF00FF00, fb[20 * VirtualCpu.FB_WIDTH + 50]);
+
+        // Clip check: (59,59) untouched BLACK, (60,60) CYAN, (64,64) untouched BLACK
+        assertEquals(0xFF000000, fb[59 * VirtualCpu.FB_WIDTH + 59]);
+        assertEquals(0xFF00FFFF, fb[60 * VirtualCpu.FB_WIDTH + 60]);
+        assertEquals(0xFF000000, fb[64 * VirtualCpu.FB_WIDTH + 64]);
+
+        // Scaled 2x2->4x4 blit at (100,100) preserved yellow under top-left COLOR_TRANSPARENT!
+        assertEquals(0xFFFFFF00, fb[100 * VirtualCpu.FB_WIDTH + 100]);
+        assertEquals(0xFFFFFFFF, fb[100 * VirtualCpu.FB_WIDTH + 102]);
+        assertEquals(0xFF0000FF, fb[102 * VirtualCpu.FB_WIDTH + 100]);
+        assertEquals(0xFF00FF00, fb[102 * VirtualCpu.FB_WIDTH + 102]);
+
+        // BLIT_FLIP_X | BLIT_OPAQUE at (120,100): top-left = white, top-right = forced opaque 0xFF000000
+        assertEquals(0xFFFFFFFF, fb[100 * VirtualCpu.FB_WIDTH + 120]);
+        assertEquals(0xFF000000, fb[100 * VirtualCpu.FB_WIDTH + 121]);
     }
 }

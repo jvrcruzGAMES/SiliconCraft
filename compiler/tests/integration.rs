@@ -177,8 +177,15 @@ import <GameController>
 func main()
     fb_mode(1)
     fb_clear(0xFF102030)
+    fb_clip(0, 0, 960, 540)
     fb_rect(10, 20, 100, 50, COLOR_WHITE)
     fb_line(0, 0, 100, 100, COLOR_GREEN)
+    fb_scroll(0, 0, 960, 540, -2, 0)
+    fb_scroll_fill(0, 0, 960, 540, 2, 0, COLOR_BLACK)
+    fb_copy(10, 20, 32, 32, 80, 40)
+    fb_blit_ex(20, 20, 32, 32, 1000, 16, 0, 0, 16, 16, BLIT_FLIP_X | BLIT_OPAQUE)
+    fb_blit_scaled(60, 20, 24, 24, 1000, 16, 16, BLIT_FLIP_Y)
+    fb_reset_clip()
     fb_swap()
 
     local lx = gc_axis(0, GC_AXIS_LEFT_X)
@@ -193,6 +200,10 @@ end
     assert!(out.package.required_instructions.contains("INAXIS"));
     assert!(out.package.required_instructions.contains("INPAD"));
     assert!(out.package.required_instructions.contains("FBCLR"));
+    assert!(out.package.required_instructions.contains("FBCLIP"));
+    assert!(out.package.required_instructions.contains("FBSCROLL"));
+    assert!(out.package.required_instructions.contains("FBCOPY_RECT"));
+    assert!(out.package.required_instructions.contains("FBLITX"));
     assert!(out.package.required_instructions.contains("FBSWAP"));
 }
 
@@ -398,3 +409,45 @@ fn emits_64bit_scbc_instructions_and_segments() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn compiles_romfs_pure_n2_library() {
+    let src = r#"
+import <std>
+import <RomFS>
+
+func main()
+    local total = romfs_count()
+    local present = romfs_exists("/hello.txt")
+    local name0 = romfs_name(0)
+    local all_txt = romfs_read_all_text("hello.txt")
+    local all_bytes = romfs_read_all_bytes("data/blob.bin")
+    local f = romfs_open("data/config.txt")
+    if f != 0 then
+        local sz = romfs_size(f)
+        local line = romfs_read_line(f)
+        romfs_seek(f, 0, ROMFS_SEEK_SET)
+        local chunk = romfs_read_text(f)
+        local pos = romfs_tell(f)
+        local done = romfs_eof(f)
+        romfs_close(f)
+        print(sz + pos + done)
+        print(line)
+        print(chunk)
+    end
+    print(total + present)
+    print(name0)
+    print(all_txt)
+    print(all_bytes.len())
+end
+"#;
+    let out = compile_n2_source(src, "main.n2", "romfs_demo.sc")
+        .unwrap_or_else(|e| panic!("Failed RomFS compile: {:?}", e));
+    assert!(out.package.required_instructions.contains("RSIZE"));
+    assert!(out.package.required_instructions.contains("RREAD"));
+    assert!(out.package.required_instructions.contains("RBLKR"));
+    assert!(out.package.required_instructions.contains("GALLOC"));
+    let asm_joined = out.assembly.join("\n");
+    assert!(asm_joined.contains("romfs_open") || asm_joined.contains("RSIZE"));
+}
+

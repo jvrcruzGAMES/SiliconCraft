@@ -40,13 +40,14 @@ Design your own silicon chips from silicon powder, assemble modular personal com
 
 ---
 
-### 💾 Memory Forge, Project Manager & External Compiler (`scc`)
+### 💾 Memory Forge, Project Manager, External Compiler (`scc`) & Packager (`scpack`)
 - **External N2 Compiler (`compiler/`)**: Compile `.n2` and `.asm`/`.s` projects offline into portable `.sc` packages (`SCPK` v3 carrying 64-bit `SCBC` v1 bytecode) with CLI, **Make**, and **CMake** support ([compiler docs](n-language/n2/compiler.md)). Legacy N1 (`.n`) is discontinued as of 0.2.0.
-- **Project Manager**: Upload `.sc` packages (with automatic compression and chunked transfer for large projects), rename, or remove programs from your world library.
+- **Application Packager (`packager/`)**: Bundle `.sc` binaries (`exefs`) and read-only media/data assets (`romfs`) with metadata into portable `.scp` application packages via [`scpack`](n-language/n2/packager.md), readable on the guest CPU via N2 [`<RomFS>`](n-language/n2/libraries.md#8-romfs-packaged-read-only-asset-filesystem).
+- **Project Manager**: Import `.sc` binaries or `.scp` application bundles (`+ Import`, with automatic compression and chunked transfer for large projects), rename, or remove programs from your world library.
 - **Memory Forge**: Construct high-capacity RAM sticks (2,048 KB each) and solid-state drives (Flash drives and high-throughput NVMe SSDs).
 - **Programmer**:
-  - Browse, inspect, and burn imported `.sc` software onto removable ROM chips and storage drives.
-  - Tooltips clearly show the program's name, architecture, and required CPU instructions.
+  - Browse, inspect, and burn imported `.sc` or `.scp` software onto removable ROM chips and storage drives.
+  - Tooltips clearly show the program's name, architecture, RomFS asset summary, and required CPU instructions.
   - Hold **SHIFT** to view the full, detailed opcode breakdown.
 
 ---
@@ -72,7 +73,7 @@ Design your own silicon chips from silicon powder, assemble modular personal com
 ---
 
 ### ⚡ Threading, JIT & Unbound Runtime Architecture
-- **3-Tier Bytecode JIT & Off-Thread Execution**: `SCBC` binary bytecode and Assembly programs are compiled to JVM bytecode (`CpuJitCompiler`) and executed on clustered background worker threads (`ComputerThreadManager`) independently of Minecraft's main server tick loop.
+- **3-Tier Bytecode JIT & Off-Thread Execution**: `SCBC` binary bytecode is compiled to JVM bytecode (`CpuJitCompiler`) and executed on clustered background worker threads (`ComputerThreadManager`) independently of Minecraft's main server tick loop.
 - **Bounded Per-Tick Peripheral Queue**: Computer blocks do not attach permanent server-tick tickers; world-touching peripheral operations enqueue into `PeripheralTickQueue` (capped at 64 operations and 5 ms per server tick) while `ActiveComputerSyncRegistry` feeds `TIME` and syncs active machines cleanly.
 - **Clean Unloading**: Zero hang times on game save, chunk unload, or forced server shutdown.
 
@@ -85,7 +86,7 @@ SiliconCraft works completely out-of-the-box as a standalone mod, but seamlessly
 | Mod | Platform | Type | What It Unlocks |
 |---|---|---|---|
 | **[Controlify](https://www.curseforge.com/minecraft/mc-mods/controlify)** | CurseForge / Modrinth | Client | **External Controller Support**: Enables physical gamepad input. Connect Xbox, PlayStation, Switch Pro, Steam Deck, or generic USB/Bluetooth controllers to play computer games directly on the screen. (Disabled if Controlify is not present). |
-| **[Jade](https://www.curseforge.com/minecraft/mc-mods/jade)** | CurseForge / Modrinth | Client & Server | **In-World HUD Tooltips**: Look at any Personal Computer, Computer Case, Speaker, or Machine to see CPU state (`[RUNNING]`, `[OFF]`, `[ERROR]`), SoC opcode count, installed RAM, storage capacity, cycle count, and active error messages. |
+| **[Jade](https://www.curseforge.com/minecraft/mc-mods/jade)** | CurseForge / Modrinth | Client & Server | **In-World HUD Tooltips**: Look at any Personal Computer, Computer Case, Speaker, or Machine to see CPU state (`[RUNNING]`, `[OFF]`, `[ERROR]`), SoC opcode count, installed RAM, storage capacity, display mode, and active error messages. |
 | **[JEI (Just Enough Items)](https://www.curseforge.com/minecraft/mc-mods/jei)** | CurseForge / Modrinth | Client & Server | Recipe categories for Chip Forge, Memory Forge, SoC Manufacturer, and Computer Assembly. |
 | **Create** | Modrinth | Client & Server | Digital Redstone Link for named wireless redstone channels. |
 | **Create: Aeronautics + Sable** | Modrinth | Client & Server | Airship Sensor for position, orientation, pressure, and velocity readings. |

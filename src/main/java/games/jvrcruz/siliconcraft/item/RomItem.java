@@ -31,6 +31,11 @@ public class RomItem extends Item {
             if (instrCount > 3) {
                 tooltip.add(Component.literal("  ...").withStyle(ChatFormatting.DARK_GRAY));
             }
+            if (data.hasRomfs()) {
+                int files = games.jvrcruz.siliconcraft.data.ScPackageFile.inspectRomfs(data.romfs()).fileCount();
+                tooltip.add(Component.literal("RomFS: " + files + " files (" + data.romfs().length + " B)")
+                        .withStyle(ChatFormatting.AQUA));
+            }
         }
         super.appendHoverText(stack, context, tooltip, flag);
     }

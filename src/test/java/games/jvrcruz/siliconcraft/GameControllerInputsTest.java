@@ -1,9 +1,7 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
-import games.jvrcruz.siliconcraft.compiler.n2.N2Compiler;
 import games.jvrcruz.siliconcraft.vm.GamepadState;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import org.junit.jupiter.api.Test;
 
@@ -52,7 +50,7 @@ class GameControllerInputsTest {
                 "INAXIS C, 1, 2", "MOV [102], C", "MOV D, 3", "INAXIS D, 1, D", "MOV [103], D",
                 "INAXIS [104], 1, 4", "INAXIS [105], 1, 5", "INPAD [106], 1",
                 "INAXIS [107], -1, 0", "INPAD [108], -1", "INAXIS [109], 0, 99", "HLT");
-        var assembled = Assembler.assemble(source);
+        var assembled = TestScc.assemble(source);
         assertTrue(assembled.success(), assembled.errors().toString());
         assertTrue(assembled.requiredInstructions().contains("INAXIS"));
         VirtualCpu cpu = cpu(assembled.bytecode(), 256);
@@ -67,7 +65,7 @@ class GameControllerInputsTest {
     @Test
     void disabledInstructionAndMalformedOperandsUseCpuFaultHandling() {
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(Set.of("HLT"), 256, List.of("INAXIS A, 0, 0", "HLT"), false, 0);
+        TestScc.configureCpu(cpu, Set.of("HLT"), 256, List.of("INAXIS A, 0, 0", "HLT"), false, 0);
         cpu.powerOn();
         cpu.tick(5);
         assertEquals(VirtualCpu.State.ERROR, cpu.getState());
@@ -102,7 +100,7 @@ class GameControllerInputsTest {
 
     @Test
     void n2GameControllerHelpersExecuteAgainstLiveVmInput() {
-        var compiled = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <GameController>
                 import <std>
                 func selected_pad()
@@ -130,10 +128,8 @@ class GameControllerInputsTest {
                 end
                 """);
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        assertTrue(assembled.requiredInstructions().contains("INAXIS"));
-        VirtualCpu cpu = cpu(assembled.bytecode(), 65536);
+        assertTrue(compiled.requiredInstructions().contains("INAXIS"));
+        VirtualCpu cpu = cpu(compiled.bytecode(), 65536);
         cpu.setGamepadState(1, GamepadState.fromAnalog(VirtualCpu.PAD_LEFT_STICK,
                 -0.75f, 0.6f, 0.35f, -1f, 0.8f, 0.25f));
         cpu.tick(10000);
@@ -146,7 +142,7 @@ class GameControllerInputsTest {
     @Test
     void newN2FunctionsRejectIncorrectArityWithoutCrashingTheCompiler() {
         for (String call : List.of("gc_axis(0)", "gc_left_trigger()", "gc_right_stick_button(0, 1)")) {
-            var result = N2Compiler.compile("import <GameController>\nfunc main()\n    " + call + "\nend\n");
+            var result = TestScc.compileN2("import <GameController>\nfunc main()\n    " + call + "\nend\n");
             assertFalse(result.success());
             assertTrue(result.errors().stream().anyMatch(error -> error.contains("expects")), result.errors().toString());
         }
@@ -154,14 +150,14 @@ class GameControllerInputsTest {
 
     private static VirtualCpu cpu(List<String> program, int ram) {
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, ram, program, false, 0);
+        TestScc.configureCpu(cpu, InstructionSet.ALL_INSTRUCTIONS_SET, ram, program, false, 0);
         cpu.powerOn();
         return cpu;
     }
 
     private static VirtualCpu cpu(byte[] program, int ram) {
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, ram, program, false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, ram, program, false, 0);
         cpu.powerOn();
         return cpu;
     }

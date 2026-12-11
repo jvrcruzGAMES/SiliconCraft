@@ -24,7 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class ChipForgeBlockEntity extends BaseMachineBlockEntity {
-    public static final List<String> ALL_INSTRUCTIONS = games.jvrcruz.siliconcraft.compiler.InstructionValidator.ALL_INSTRUCTIONS;
+    public static final List<String> ALL_INSTRUCTIONS = games.jvrcruz.siliconcraft.vm.InstructionSet.ALL_INSTRUCTIONS;
 
     private int progress = 0;
     private int maxProgress = 72;

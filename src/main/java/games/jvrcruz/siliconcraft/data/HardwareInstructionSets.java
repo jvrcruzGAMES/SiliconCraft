@@ -1,6 +1,6 @@
 package games.jvrcruz.siliconcraft.data;
 
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 
 import java.util.List;
 
@@ -19,6 +19,6 @@ public final class HardwareInstructionSets {
     }
 
     public static List<String> cpu(List<String> stored) {
-        return resolve(stored, InstructionValidator.ALL_INSTRUCTIONS);
+        return resolve(stored, InstructionSet.ALL_INSTRUCTIONS);
     }
 }

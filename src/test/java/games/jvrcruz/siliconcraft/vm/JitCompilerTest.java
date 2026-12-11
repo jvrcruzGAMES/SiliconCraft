@@ -1,7 +1,6 @@
 package games.jvrcruz.siliconcraft.vm;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
+import games.jvrcruz.siliconcraft.TestScc;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -15,11 +14,11 @@ import static org.junit.jupiter.api.Assertions.*;
 public class JitCompilerTest {
 
     private static VirtualCpu runProgram(List<String> lines, int ramSize, int maxCycles, boolean jitEnabled) {
-        return runProgram(InstructionValidator.ALL_INSTRUCTIONS_SET, lines, ramSize, maxCycles, jitEnabled);
+        return runProgram(InstructionSet.ALL_INSTRUCTIONS_SET, lines, ramSize, maxCycles, jitEnabled);
     }
 
     private static VirtualCpu runProgram(Set<String> isa, List<String> lines, int ramSize, int maxCycles, boolean jitEnabled) {
-        var asm = Assembler.assemble(lines);
+        var asm = TestScc.assemble(lines);
         assertTrue(asm.success(), "Assembly failed: " + asm.errors());
         VirtualCpu cpu = new VirtualCpu();
         cpu.setJitEnabled(jitEnabled);
@@ -248,15 +247,15 @@ public class JitCompilerTest {
                 "MOV [0], 1",
                 "IRET"
         );
-        var asm = Assembler.assemble(irqProg);
+        var asm = TestScc.assemble(irqProg);
         assertTrue(asm.success());
         VirtualCpu jit = new VirtualCpu();
         jit.setJitEnabled(true);
-        jit.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        jit.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
         jit.powerOn();
         VirtualCpu interp = new VirtualCpu();
         interp.setJitEnabled(false);
-        interp.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        interp.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
         interp.powerOn();
         interp.tick(20);
 
@@ -275,21 +274,21 @@ public class JitCompilerTest {
         // Empty program terminates cleanly at EOF
         VirtualCpu emptyJit = new VirtualCpu();
         emptyJit.setJitEnabled(true);
-        emptyJit.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, new byte[0], false, 0);
+        emptyJit.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, new byte[0], false, 0);
         emptyJit.powerOn();
         emptyJit.tick(10);
         assertEquals(VirtualCpu.State.HALTED, emptyJit.getState());
         assertTrue(emptyJit.getTerminalOutput().contains("[PROGRAM TERMINATED: END OF FILE]"));
 
         // SEXEC replaces program and recompiles JIT
-        var driveProg = Assembler.assemble(List.of("MOV A, 9876", "MOV [5], A", "HLT"));
+        var driveProg = TestScc.assemble(List.of("MOV A, 9876", "MOV [5], A", "HLT"));
         assertTrue(driveProg.success());
-        var launcher = Assembler.assemble(List.of("MOV A, 1234", "SEXEC 0", "HLT"));
+        var launcher = TestScc.assemble(List.of("MOV A, 1234", "SEXEC 0", "HLT"));
         assertTrue(launcher.success());
 
         VirtualCpu sexecJit = new VirtualCpu();
         sexecJit.setJitEnabled(true);
-        sexecJit.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, launcher.bytecode(), true, 1024);
+        sexecJit.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, launcher.bytecode(), true, 1024);
         sexecJit.setDriveBinary(0, driveProg.bytecode());
         sexecJit.powerOn();
         sexecJit.tick(100);
@@ -339,11 +338,11 @@ public class JitCompilerTest {
                 "INC A",
                 "JMP loop"
         );
-        var asm = Assembler.assemble(tightLoop);
+        var asm = TestScc.assemble(tightLoop);
         assertTrue(asm.success());
         VirtualCpu cpu = new VirtualCpu();
         cpu.setJitEnabled(true);
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, asm.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 256, asm.bytecode(), false, 0);
         cpu.powerOn();
 
         cpu.tick(ComputerThreadManager.CYCLES_PER_SLICE);
@@ -405,12 +404,12 @@ public class JitCompilerTest {
 
         VirtualCpu jit = new VirtualCpu();
         jit.setJitEnabled(true);
-        jit.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, scbc, false, 0);
+        jit.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 256, scbc, false, 0);
         jit.powerOn();
 
         VirtualCpu interp = new VirtualCpu();
         interp.setJitEnabled(false);
-        interp.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, scbc, false, 0);
+        interp.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 256, scbc, false, 0);
         interp.powerOn();
 
         long t0 = System.nanoTime();
@@ -459,7 +458,7 @@ public class JitCompilerTest {
         ));
         VirtualCpu sweepCpu = new VirtualCpu();
         sweepCpu.setJitEnabled(true);
-        sweepCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, sweepScbc, false, 0);
+        sweepCpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 256, sweepScbc, false, 0);
         sweepCpu.powerOn();
         boolean[] isaMask = new boolean[BinaryBytecode.MAX_OPCODE_ID + 1];
         Arrays.fill(isaMask, true);
@@ -596,7 +595,7 @@ public class JitCompilerTest {
         assertEquals(40 * 330, denseJit.getRegA());
         assertCpuParity(denseInterp, denseJit, 32);
 
-        var targetAsm = Assembler.assemble(List.of("ADD A, 500", "MOV [3], A", "HLT"));
+        var targetAsm = TestScc.assemble(List.of("ADD A, 500", "MOV [3], A", "HLT"));
         assertTrue(targetAsm.success());
         List<String> launcherLines = new ArrayList<>();
         launcherLines.add("MOV B, 50");
@@ -612,19 +611,19 @@ public class JitCompilerTest {
         launcherLines.add("step_fn:");
         launcherLines.add("INC A");
         launcherLines.add("RET");
-        var launcherAsm = Assembler.assemble(launcherLines);
+        var launcherAsm = TestScc.assemble(launcherLines);
         assertTrue(launcherAsm.success());
 
         VirtualCpu sexecInterp = new VirtualCpu();
         sexecInterp.setJitEnabled(false);
-        sexecInterp.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 128, launcherAsm.bytecode(), true, 1024);
+        sexecInterp.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 128, launcherAsm.bytecode(), true, 1024);
         sexecInterp.setDriveBinary(0, targetAsm.bytecode());
         sexecInterp.powerOn();
         sexecInterp.tick(50_000);
 
         VirtualCpu sexecJit = new VirtualCpu();
         sexecJit.setJitEnabled(true);
-        sexecJit.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 128, launcherAsm.bytecode(), true, 1024);
+        sexecJit.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 128, launcherAsm.bytecode(), true, 1024);
         sexecJit.setDriveBinary(0, targetAsm.bytecode());
         sexecJit.powerOn();
         sexecJit.tick(50_000);
@@ -710,7 +709,7 @@ public class JitCompilerTest {
         lines.add("INC [6]");
         lines.add("IRET");
 
-        var asm = Assembler.assemble(lines);
+        var asm = TestScc.assemble(lines);
         assertTrue(asm.success(), "Assembly failed: " + asm.errors());
 
         VirtualCpu interp = new VirtualCpu();
@@ -719,7 +718,7 @@ public class JitCompilerTest {
         interp.setJitEnabled(false);
 
         for (VirtualCpu cpu : List.of(interp, jit)) {
-            cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, asm.bytecode(), false, 0);
+            cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 256, asm.bytecode(), false, 0);
             cpu.powerOn();
             cpu.setGamepadState(0, new GamepadState(VirtualCpu.PAD_A | VirtualCpu.PAD_RIGHT, -600, 250, 0, 0, 875, 0));
             cpu.setGamepadState(1, GamepadState.NEUTRAL.withButtons(VirtualCpu.PAD_START));
@@ -757,12 +756,12 @@ public class JitCompilerTest {
                 "MOV [0], A",
                 "IRET"
         );
-        var asm = Assembler.assemble(lines);
+        var asm = TestScc.assemble(lines);
         assertTrue(asm.success(), "Assembly failed: " + asm.errors());
 
         VirtualCpu cpu = new VirtualCpu();
         cpu.setJitEnabled(true);
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
         cpu.powerOn();
         cpu.tick(50);
         assertEquals(VirtualCpu.State.RUNNING, cpu.getState());
@@ -796,12 +795,12 @@ public class JitCompilerTest {
                 "MOV [1], A",
                 "IRET"
         );
-        var asm = Assembler.assemble(lines);
+        var asm = TestScc.assemble(lines);
         assertTrue(asm.success(), "Assembly failed: " + asm.errors());
 
         VirtualCpu cpu = new VirtualCpu();
         cpu.setJitEnabled(true);
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
         cpu.powerOn();
 
         ComputerHost host = new ComputerHost() {
@@ -860,12 +859,12 @@ public class JitCompilerTest {
                 "MOV [0], C",
                 "HLT"
         );
-        var asm = Assembler.assemble(lines);
+        var asm = TestScc.assemble(lines);
         assertTrue(asm.success(), "Assembly failed: " + asm.errors());
 
         VirtualCpu cpu = new VirtualCpu();
         cpu.setJitEnabled(true);
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, asm.bytecode(), false, 0);
         cpu.powerOn();
 
         for (int i = 0; i < 40 && cpu.getState() == VirtualCpu.State.RUNNING; i++) {
@@ -885,7 +884,7 @@ public class JitCompilerTest {
 
     @Test
     void heavyFramebufferSlicesRespectWallTimeBudget() {
-        var fbAsm = Assembler.assemble(List.of(
+        var fbAsm = TestScc.assemble(List.of(
                 "FBMODE 1",
                 "MOV A, 0xFF010203",
                 "loop:",
@@ -897,7 +896,7 @@ public class JitCompilerTest {
 
         VirtualCpu cpu = new VirtualCpu();
         cpu.setJitEnabled(true);
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, fbAsm.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, fbAsm.bytecode(), false, 0);
         cpu.powerOn();
 
         for (int i = 0; i < 6; i++) {
@@ -911,7 +910,7 @@ public class JitCompilerTest {
 
     @Test
     void asyncSleepUsesWallClockCadenceAndWakesImmediatelyOnInterrupt() throws Exception {
-        var sleepAsm = Assembler.assemble(List.of(
+        var sleepAsm = TestScc.assemble(List.of(
                 "MOV A, 1",
                 "SLEEP 100",
                 "MOV A, 2",
@@ -921,7 +920,7 @@ public class JitCompilerTest {
 
         VirtualCpu timedCpu = new VirtualCpu();
         timedCpu.setJitEnabled(true);
-        timedCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, sleepAsm.bytecode(), false, 0);
+        timedCpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, sleepAsm.bytecode(), false, 0);
         timedCpu.powerOn();
 
         ComputerHost timedHost = new ComputerHost() {
@@ -958,7 +957,7 @@ public class JitCompilerTest {
             ComputerThreadManager.shutdown();
         }
 
-        var frameSleepAsm = Assembler.assemble(List.of(
+        var frameSleepAsm = TestScc.assemble(List.of(
                 "MOV A, 1",
                 "SLEEP 20",
                 "MOV A, 2",
@@ -968,7 +967,7 @@ public class JitCompilerTest {
 
         VirtualCpu frameCpu = new VirtualCpu();
         frameCpu.setJitEnabled(true);
-        frameCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, frameSleepAsm.bytecode(), false, 0);
+        frameCpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, frameSleepAsm.bytecode(), false, 0);
         frameCpu.powerOn();
 
         ComputerHost frameHost = new ComputerHost() {
@@ -1005,7 +1004,7 @@ public class JitCompilerTest {
             ComputerThreadManager.shutdown();
         }
 
-        var wakeAsm = Assembler.assemble(List.of(
+        var wakeAsm = TestScc.assemble(List.of(
                 "IVEC 10, on_key",
                 "SLEEP 2000",
                 "MOV [0], 99",
@@ -1018,7 +1017,7 @@ public class JitCompilerTest {
 
         VirtualCpu irqCpu = new VirtualCpu();
         irqCpu.setJitEnabled(true);
-        irqCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 64, wakeAsm.bytecode(), false, 0);
+        irqCpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 64, wakeAsm.bytecode(), false, 0);
         irqCpu.powerOn();
 
         ComputerHost irqHost = new ComputerHost() {
@@ -1061,5 +1060,97 @@ public class JitCompilerTest {
             ComputerThreadManager.unregister(irqHost);
             ComputerThreadManager.shutdown();
         }
+    }
+
+    @Test
+    void cpuJitMatchesInterpreterOnScrollCopyClipAndExtendedBlit() {
+        List<String> program = List.of(
+                "FBMODE 1",
+                "FBCLR 0xFF102030",
+
+                // Draw distinct 4x4 grid cells at (10, 10) for scroll/copy verification
+                "FBRECT 10, 10, 4, 4, 0xFFFF0000",
+                "FBRECT 14, 10, 4, 4, 0xFF00FF00",
+                "FBRECT 10, 14, 4, 4, 0xFF0000FF",
+
+                // Scroll inside clipped region [10, 10, 12, 12] right by +2 and down by +1
+                "FBCLIP 10, 10, 12, 12",
+                "FBSCROLL 10, 10, 12, 12, 2, 1, 0xFF445566",
+
+                // Attempts outside clip must be clipped out
+                "FBSET 5, 5, 0xFFFFFFFF",
+                "FBRECT 5, 5, 10, 10, 0xFFABCDEF",
+                "FBLINE 0, 0, 30, 30, 0xFF778899",
+
+                // Reset clip and draw full marker + overlapping FBCOPY_RECT in backward & forward directions
+                "FBCLIP",
+                "FBRECT 40, 40, 4, 4, 0xFF112233",
+                "FBRECT 44, 40, 4, 4, 0xFF445566",
+                "FBCOPY_RECT 40, 40, 8, 4, 42, 41", // overlapping right+down
+                "FBCOPY_RECT 42, 41, 8, 4, 40, 39", // overlapping left+up
+
+                // Prepare 4x2 source atlas in RAM at [100..] with alpha=0, alpha=128, alpha=255
+                "MOV [100], 0x00111111", // transparent
+                "MOV [101], 0xFF224466", // opaque
+                "MOV [102], 0x80FF0000", // 50% red
+                "MOV [103], 0xFF00FF00", // opaque green
+                "MOV [104], 0xFFFFFFFF", // row 2
+                "MOV [105], 0x00999999", // transparent
+                "MOV [106], 0xFF123456",
+                "MOV [107], 0x800000FF", // 50% blue
+
+                // Draw background under target sprite at (80, 80)
+                "FBRECT 80, 80, 12, 12, 0xFF004080",
+
+                // Clip partially and blit 2x2 subrect (sx=1, sy=0, sw=2, sh=2, stride=4) scaled to 4x4 flipped X
+                "FBCLIP 81, 81, 6, 6",
+                "FBLITX 80, 80, 4, 4, 100, 4, 1, 0, 2, 2, 1", // FLIP_X=1 with alpha blending
+
+                // Reset clip and blit same with FLIP_Y=2 | OPAQUE=4 (flags=6) at (90, 80)
+                "FBCLIP",
+                "FBLITX 90, 80, 2, 2, 100, 4, 0, 0, 2, 2, 6",
+
+                // Scroll another viewport beyond bounds to test full-fill clamp
+                "FBSCROLL 120, 20, 6, 6, 10, 0, 0xFF55AA00",
+                "FBSWAP",
+                "HLT"
+        );
+
+        VirtualCpu interp = runProgram(program, 512, 2000, false);
+        VirtualCpu jit = runProgram(program, 512, 2000, true);
+
+        assertEquals(VirtualCpu.State.HALTED, interp.getState(), interp.getErrorMessage());
+        assertEquals(VirtualCpu.State.HALTED, jit.getState(), jit.getErrorMessage());
+        assertTrue(jit.isJitCompiled());
+        assertCpuParity(interp, jit, 128);
+        assertArrayEquals(interp.getFramebuffer(), jit.getFramebuffer(),
+                "Interpreter and JIT framebuffers must match pixel-for-pixel");
+
+        int[] fb = jit.getFramebuffer();
+        // Clip test: (5, 5) stayed clear color 0xFF102030; (11, 10) inside clip became rect 0xFFABCDEF; diagonal (10,10) took FBLINE 0xFF778899
+        assertEquals(0xFF102030, fb[5 * VirtualCpu.FB_WIDTH + 5]);
+        assertEquals(0xFFABCDEF, fb[10 * VirtualCpu.FB_WIDTH + 11]);
+        assertEquals(0xFF778899, fb[10 * VirtualCpu.FB_WIDTH + 10]);
+
+        // Scroll full fill clamp at (120, 20)
+        assertEquals(0xFF55AA00, fb[20 * VirtualCpu.FB_WIDTH + 120]);
+        assertEquals(0xFF55AA00, fb[25 * VirtualCpu.FB_WIDTH + 125]);
+
+        // OPAQUE flag=6 (FLIP_Y | OPAQUE) at (90, 80):
+        // Source row 1 (y=1 because FLIP_Y): col0=[104]=0xFFFFFFFF, col1=[105]=0x00999999 -> forced alpha 0xFF999999
+        assertEquals(0xFFFFFFFF, fb[80 * VirtualCpu.FB_WIDTH + 90]);
+        assertEquals(0xFF999999, fb[80 * VirtualCpu.FB_WIDTH + 91]);
+        // Source row 0 (mapped to dst y=81): col0=[100]=0x00111111 -> 0xFF111111, col1=[101]=0xFF224466
+        assertEquals(0xFF111111, fb[81 * VirtualCpu.FB_WIDTH + 90]);
+        assertEquals(0xFF224466, fb[81 * VirtualCpu.FB_WIDTH + 91]);
+
+        // Clipped/blended FBLITX at (80, 80..84): clip started at x=81,y=81 so (80,80) stayed 0xFF004080
+        assertEquals(0xFF004080, fb[80 * VirtualCpu.FB_WIDTH + 80]);
+        assertEquals(0xFF004080, fb[81 * VirtualCpu.FB_WIDTH + 80]);
+        // At (81, 81): relX=1->sxOff=0->flipX=1 -> col sx=2 -> [102]=0x80FF0000 blended over 0xFF004080!
+        int blendedPx = fb[81 * VirtualCpu.FB_WIDTH + 81];
+        assertNotEquals(0xFF004080, blendedPx);
+        assertEquals(0xFF, (blendedPx >>> 24) & 0xFF);
+        assertTrue(((blendedPx >>> 16) & 0xFF) > 0x70); // Red blended in!
     }
 }

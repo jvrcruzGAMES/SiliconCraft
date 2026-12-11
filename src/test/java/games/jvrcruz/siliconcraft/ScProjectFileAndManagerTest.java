@@ -1,6 +1,5 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
 import games.jvrcruz.siliconcraft.data.ScProjectFile;
 import games.jvrcruz.siliconcraft.network.ChunkedTransferStore;
 import games.jvrcruz.siliconcraft.vm.BinaryBytecode;
@@ -20,7 +19,7 @@ public class ScProjectFileAndManagerTest {
 
     @Test
     public void testParseBinaryAndGzipScFilesAndExecuteOnCpu() throws Exception {
-        var assembled = Assembler.assemble(List.of(
+        var assembled = TestScc.assemble(List.of(
                 "MOV A, 42",
                 "OUT A",
                 "HLT"
@@ -99,7 +98,7 @@ public class ScProjectFileAndManagerTest {
                 "empty.sc", "N2", "n2", emptyScbc, List.of()
         ));
 
-        var validAsm = Assembler.assemble(List.of("HLT"));
+        var validAsm = TestScc.assemble(List.of("HLT"));
         byte[] validSc = ScProjectFile.buildBytes("ok.sc", "N2", "n2", validAsm.bytecode(), List.of("HLT"));
         byte[] badVersion = validSc.clone();
         badVersion[4] = 99;

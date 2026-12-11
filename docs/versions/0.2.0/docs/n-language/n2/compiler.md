@@ -196,8 +196,8 @@ You can inspect any `.sc` package and its section directory with `scc info my_pr
 
 ### Loading into Your World
 1. Craft and place a **Project Manager** block (see [Getting Started](../../getting-started/README.md)).
-2. Click **+ Add .sc** and select your built `.sc` file. Large packages are automatically gzip-compressed and transferred in chunks so they do not hit packet size limits.
+2. Click **+ Import** and select your built `.sc` binary or `.scp` application bundle (see [Application Packager (`scpack`)](packager.md) to include `romfs` assets). Large files are automatically gzip-compressed and transferred in chunks so they do not hit packet size limits.
 3. Manage entries with **Rename** or **Remove**.
-4. Open a **Programmer** block to write your uploaded `.sc` program onto a **ROM Chip** or **Storage Drive** (Flash / NVMe).
+4. Open a **Programmer** block to write your uploaded `.sc` or `.scp` program onto a **ROM Chip** or **Storage Drive** (Flash / NVMe).
 
-[Projects and imports](projects.md) · [Chapter contents](README.md)
+[Application packager (`scpack`)](packager.md) · [Projects and imports](projects.md) · [Chapter contents](README.md)

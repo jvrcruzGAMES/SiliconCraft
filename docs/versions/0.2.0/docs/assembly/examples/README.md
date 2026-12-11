@@ -633,6 +633,7 @@ The Environment Detector example wraps a device to the north and prints its biom
 
 - [Digital Explorer's Compass](digital-compass.asm): structure search with text and numeric results.
 - [HTTP GET](network-http.asm): asynchronous Network mailbox and a bounded response buffer.
+- [RomFS header inspect](romfs-inspect.asm): read `RMFS` size, magic, and entry count with `RSIZE`/`RREAD`/`RBLKR`.
 - [Airship telemetry and wireless redstone](airship_demo.asm): wrap, poll, read altitude, and switch a named channel.
 - [Assembly networking reference](../network.md)
 - [Create setup and method reference](../create-peripherals.md)

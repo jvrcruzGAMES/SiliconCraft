@@ -1,7 +1,6 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import org.junit.jupiter.api.Test;
 
@@ -13,17 +12,20 @@ import static org.junit.jupiter.api.Assertions.*;
 public class CompilerAndValidatorTest {
 
     @Test
-    public void testInstructionValidatorMissingOpcodes() {
+    public void testInstructionSetMissingOpcodes() {
         List<String> assembly = List.of(
                 "MOV A, 0",
                 "INC A",
                 "OUT A",
                 "CMP A, 10",
                 "JNZ loop",
+                "loop:",
                 "HLT"
         );
 
-        Set<String> required = InstructionValidator.getRequiredInstructions(assembly);
+        var compiled = TestScc.assemble(assembly);
+        assertTrue(compiled.success(), compiled.errors().toString());
+        Set<String> required = compiled.requiredInstructions();
         assertTrue(required.contains("MOV"));
         assertTrue(required.contains("INC"));
         assertTrue(required.contains("OUT"));
@@ -33,7 +35,7 @@ public class CompilerAndValidatorTest {
 
         // Test with architecture missing OUT and CMP
         List<String> archSupported = List.of("MOV", "INC", "JNZ", "HLT");
-        List<String> missing = InstructionValidator.getMissingInstructions(required, archSupported);
+        List<String> missing = InstructionSet.getMissingInstructions(required, archSupported);
 
         assertEquals(2, missing.size());
         assertTrue(missing.contains("OUT"));
@@ -41,17 +43,27 @@ public class CompilerAndValidatorTest {
 
         // Test with full architecture
         List<String> fullArch = List.of("MOV", "INC", "OUT", "OUTC", "CMP", "JNZ", "HLT", "ADD");
-        List<String> noneMissing = InstructionValidator.getMissingInstructions(required, fullArch);
+        List<String> noneMissing = InstructionSet.getMissingInstructions(required, fullArch);
         assertTrue(noneMissing.isEmpty());
     }
 
     @Test
     public void testCharLiteralEscapes() {
-        assertEquals(10, VirtualCpu.parseCharLiteral("\\n"));
-        assertEquals(9, VirtualCpu.parseCharLiteral("\\t"));
-        assertEquals(0, VirtualCpu.parseCharLiteral("\\0"));
-        assertEquals(65, VirtualCpu.parseCharLiteral("A"));
-        assertEquals(0x2605, VirtualCpu.parseCharLiteral("★"));
+        VirtualCpu cpu = new VirtualCpu();
+        TestScc.configureCpu(cpu, Set.of("MOV", "HLT"), 256, List.of(
+                "MOV A, '\\n'",
+                "MOV B, '\\t'",
+                "MOV C, '\\0'",
+                "MOV D, 'A'",
+                "HLT"
+        ), false, 0);
+        cpu.powerOn();
+        cpu.tick(20);
+        assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
+        assertEquals(10, cpu.getRegA());
+        assertEquals(9, cpu.getRegB());
+        assertEquals(0, cpu.getRegC());
+        assertEquals(65, cpu.getRegD());
     }
 
     @Test
@@ -73,7 +85,7 @@ public class CompilerAndValidatorTest {
 
         VirtualCpu cpu = new VirtualCpu();
         Set<String> isa = Set.of("MOV", "ADD", "CMP", "JZ", "HLT");
-        cpu.configure(isa, 512, assembly, false, 0);
+        TestScc.configureCpu(cpu, isa, 512, assembly, false, 0);
         cpu.powerOn();
         cpu.tick(100);
 

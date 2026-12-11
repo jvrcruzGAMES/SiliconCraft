@@ -74,27 +74,6 @@ public class ModBlocks {
                     .strength(2.5F, 3.0F)
                     .sound(SoundType.WOOD)));
 
-    public static final DeferredBlock<AssemblyWriterBlock> ASSEMBLY_WRITER = BLOCKS.register("assembly_writer",
-            () -> new AssemblyWriterBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.METAL)
-                    .requiresCorrectToolForDrops()
-                    .strength(3.5F, 4.0F)
-                    .sound(SoundType.METAL)));
-
-    public static final DeferredBlock<CodeCompilerBlock> CODE_COMPILER = BLOCKS.register("code_compiler",
-            () -> new CodeCompilerBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.METAL)
-                    .requiresCorrectToolForDrops()
-                    .strength(3.5F, 4.0F)
-                    .sound(SoundType.METAL)));
-
-    public static final DeferredBlock<ProjectCompilerBlock> PROJECT_COMPILER = BLOCKS.register("project_compiler",
-            () -> new ProjectCompilerBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.METAL)
-                    .requiresCorrectToolForDrops()
-                    .strength(3.5F, 4.0F)
-                    .sound(SoundType.METAL)));
-
     public static final DeferredBlock<ProjectManagerBlock> PROJECT_MANAGER = BLOCKS.register("project_manager",
             () -> new ProjectManagerBlock(BlockBehaviour.Properties.of()
                     .mapColor(MapColor.METAL)

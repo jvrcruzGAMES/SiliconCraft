@@ -1,0 +1,13 @@
+[package]
+name = "siliconcraft-packager"
+version = "0.2.0"
+edition = "2021"
+description = "Standalone application packager for SiliconCraft (.scp bundle builder with metadata, exefs, and romfs)"
+license = "MIT"
+
+[dependencies]
+siliconcraft-compiler = { path = "../compiler" }
+
+[[bin]]
+name = "scpack"
+path = "src/main.rs"

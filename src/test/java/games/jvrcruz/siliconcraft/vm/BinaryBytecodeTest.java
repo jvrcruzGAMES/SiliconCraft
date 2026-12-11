@@ -1,9 +1,7 @@
 package games.jvrcruz.siliconcraft.vm;
 
+import games.jvrcruz.siliconcraft.TestScc;
 import games.jvrcruz.siliconcraft.blockentity.ComputerBlockEntity;
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
-import games.jvrcruz.siliconcraft.compiler.n2.N2Compiler;
 import games.jvrcruz.siliconcraft.data.ProgramEntry;
 import games.jvrcruz.siliconcraft.data.ProgramSavedData;
 import games.jvrcruz.siliconcraft.data.RomData;
@@ -30,7 +28,7 @@ public class BinaryBytecodeTest {
 
     @Test
     void instructionsAreFixed64BitWordsAndDecodeAcrossAllFormats() {
-        var asm = Assembler.assemble(List.of(
+        var asm = TestScc.assemble(List.of(
                 "NOP",
                 "MOV A, 0x12345678",
                 "MOV [100], -42",
@@ -106,7 +104,8 @@ public class BinaryBytecodeTest {
     @Test
     void dataDirectivesAndIncbinPopulateRamOnReset(@TempDir Path tmp) throws Exception {
         Files.write(tmp.resolve("blob.bin"), new byte[]{(byte) 0xAB, 0x05});
-        var asm = Assembler.assemble(List.of(
+        Path asmFile = tmp.resolve("data_test.asm");
+        Files.write(asmFile, List.of(
                 "ORG 120",
                 "DB 10, \"OK\"",
                 "DW 0x1234",
@@ -117,11 +116,12 @@ public class BinaryBytecodeTest {
                 "MOV B, [125]",
                 "OUT B",
                 "HLT"
-        ), tmp);
+        ));
+        var asm = TestScc.assembleFile(asmFile);
         assertTrue(asm.success(), asm.errors().toString());
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 512, asm.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 512, asm.bytecode(), false, 0);
         // Corrupt RAM then reset -> static data segments re-initialize
         cpu.getRam()[120] = 999;
         cpu.reset();
@@ -145,21 +145,21 @@ public class BinaryBytecodeTest {
 
     @Test
     void sexecRunsRawScbcBinaryFromStorageDrive() {
-        var child = Assembler.assemble(List.of(
+        var child = TestScc.assemble(List.of(
                 "MOV A, 77",
                 "OUT A",
                 "HLT"
         ));
         assertTrue(child.success(), child.errors().toString());
 
-        var boot = Assembler.assemble(List.of(
+        var boot = TestScc.assemble(List.of(
                 "SEXEC 0",
                 "HLT"
         ));
         assertTrue(boot.success(), boot.errors().toString());
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 1024, boot.bytecode(), false, 1024);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 1024, boot.bytecode(), false, 1024);
         cpu.setDriveBinary(0, child.bytecode());
         cpu.powerOn();
         cpu.tick(100);
@@ -170,82 +170,94 @@ public class BinaryBytecodeTest {
     }
 
     @Test
-    void programSavedDataAndSocNbtMigrateLegacyAssemblyListsToBinary() {
+    void programSavedDataDefaultsAndBinaryRoundtripWorkWithoutBuiltInCompiler() {
+        var compiled = TestScc.assemble(List.of(
+                "MOV A, 123",
+                "OUT A",
+                "HLT"
+        ));
+        assertTrue(compiled.success(), compiled.errors().toString());
+
         CompoundTag savedTag = new CompoundTag();
         savedTag.putBoolean("DefaultsInitialized", true);
 
-        CompoundTag legacyEntry = new CompoundTag();
-        legacyEntry.putString("Id", "legacy_prog");
-        legacyEntry.putString("Name", "legacy.sc");
-        legacyEntry.putString("ArchName", "ASM");
-        ListTag linesTag = new ListTag();
-        linesTag.add(StringTag.valueOf("MOV A, 123"));
-        linesTag.add(StringTag.valueOf("OUT A"));
-        linesTag.add(StringTag.valueOf("HLT"));
-        legacyEntry.put("Lines", linesTag);
+        CompoundTag binaryEntry = new CompoundTag();
+        binaryEntry.putString("Id", "bin_prog");
+        binaryEntry.putString("Name", "bin.sc");
+        binaryEntry.putString("ArchName", "ASM");
+        binaryEntry.putByteArray("Bytecode", compiled.bytecode());
 
         ListTag list = new ListTag();
-        list.add(legacyEntry);
+        list.add(binaryEntry);
         savedTag.put("Programs", list);
 
         ProgramSavedData loaded = ProgramSavedData.load(savedTag, RegistryAccess.EMPTY);
         assertEquals(1, loaded.getPrograms().size());
-        ProgramEntry migrated = loaded.getPrograms().getFirst();
-        assertTrue(BinaryBytecode.isScbc(migrated.bytecode()));
-        assertEquals(3, migrated.getInstructionCount());
+        ProgramEntry roundtripped = loaded.getPrograms().getFirst();
+        assertTrue(BinaryBytecode.isScbc(roundtripped.bytecode()));
+        assertEquals(3, roundtripped.getInstructionCount());
 
         CompoundTag reSaved = loaded.save(new CompoundTag(), RegistryAccess.EMPTY);
         ProgramSavedData reloaded = ProgramSavedData.load(reSaved, RegistryAccess.EMPTY);
-        assertArrayEquals(migrated.bytecode(), reloaded.getPrograms().getFirst().bytecode());
+        assertArrayEquals(roundtripped.bytecode(), reloaded.getPrograms().getFirst().bytecode());
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 512, reloaded.getPrograms().getFirst().bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 512, reloaded.getPrograms().getFirst().bytecode(), false, 0);
         cpu.powerOn();
         cpu.tick(50);
         assertEquals(VirtualCpu.State.HALTED, cpu.getState(), cpu.getErrorMessage());
         assertTrue(cpu.getTerminalOutput().contains("123"));
 
-        // Default demo programs also assemble to valid 64-bit SCBC binary and run cleanly
+        // Default demo programs encode to valid 64-bit SCBC binary and run cleanly
         ProgramSavedData defaults = new ProgramSavedData();
         assertEquals(2, defaults.getPrograms().size());
         for (ProgramEntry entry : defaults.getPrograms()) {
             assertTrue(BinaryBytecode.isScbc(entry.bytecode()));
             VirtualCpu demoCpu = new VirtualCpu();
-            demoCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 512, entry.bytecode(), false, 0);
+            demoCpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 512, entry.bytecode(), false, 0);
             demoCpu.powerOn();
             demoCpu.tick(200);
             assertEquals(VirtualCpu.State.HALTED, demoCpu.getState(), demoCpu.getErrorMessage());
         }
+        ProgramEntry counter = defaults.getPrograms().get(0);
+        VirtualCpu counterCpu = new VirtualCpu();
+        counterCpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 512, counter.bytecode(), false, 0);
+        counterCpu.powerOn();
+        counterCpu.tick(200);
+        assertEquals(List.of("5", "4", "3", "2", "1", "Liftoff!", "[EXECUTION HALTED]"), counterCpu.getTerminalOutput());
 
-        // Legacy SocData "Bios" list migrates to binary BIOS
-        CompoundTag legacySocTag = new CompoundTag();
+        // SocData binary BIOS NBT round-trip
+        var biosAsm = TestScc.assemble(List.of("MOV B, 99", "HLT"));
+        assertTrue(biosAsm.success(), biosAsm.errors().toString());
+        CompoundTag socTag = new CompoundTag();
+        socTag.putByteArray("BiosBinary", biosAsm.bytecode());
+        socTag.putInt("RamCapacity", 4096);
+        socTag.put("Instructions", new ListTag());
+        SocData restoredSoc = deserializeSocViaReflection(socTag);
+        assertTrue(BinaryBytecode.isScbc(restoredSoc.bios()));
+        assertEquals(2, restoredSoc.getBiosInstructionCount());
+
+        // Legacy text-only NBT tags gracefully yield empty bytecode without throwing
+        CompoundTag legacyTag = new CompoundTag();
         ListTag biosLines = new ListTag();
         biosLines.add(StringTag.valueOf("MOV B, 99"));
-        biosLines.add(StringTag.valueOf("HLT"));
-        legacySocTag.put("Bios", biosLines);
-        legacySocTag.putInt("RamCapacity", 4096);
-        legacySocTag.put("Instructions", new ListTag());
-        SocData migratedSoc = deserializeSocViaReflection(legacySocTag);
-        assertTrue(BinaryBytecode.isScbc(migratedSoc.bios()));
-        assertEquals(2, migratedSoc.getBiosInstructionCount());
+        legacyTag.put("Bios", biosLines);
+        legacyTag.putInt("RamCapacity", 4096);
+        legacyTag.put("Instructions", new ListTag());
+        SocData legacySoc = deserializeSocViaReflection(legacyTag);
+        assertEquals(0, legacySoc.bios().length);
 
         // RomData binary wrapper check
-        RomData rom = new RomData(migrated.bytecode());
+        RomData rom = new RomData(roundtripped.bytecode());
         assertEquals(3, rom.getInstructionCount());
         assertTrue(rom.bytecode().length > 0);
         assertEquals(0, RomData.EMPTY.bytecode().length);
     }
 
     @Test
-    void rustCompilerAndJavaAssemblerEmitIdentical64BitBinaryAndExecuteEqually(@TempDir Path tmp) throws Exception {
-        Path compilerDir = Path.of("compiler").toAbsolutePath().normalize();
-        Path releaseBin = Files.isExecutable(compilerDir.resolve("target/release/scc.exe"))
-                ? compilerDir.resolve("target/release/scc.exe")
-                : compilerDir.resolve("target/release/scc");
-        assertTrue(Files.isExecutable(releaseBin),
-                "Expected release scc binary at " + releaseBin + " (run cargo build --release in compiler/)");
+    void rustCompilerEmitsValid64BitBinaryAndScPackageExecutedInJava(@TempDir Path tmp) throws Exception {
+        Path releaseBin = TestScc.findSccBinary();
 
-        // 1. Assembly parity check between Rust scc and Java Assembler
         String asmSrc = """
                 MOV A, 12
                 MOV B, 30
@@ -273,11 +285,6 @@ public class BinaryBytecodeTest {
         byte[] rustObj = Files.readAllBytes(asmObjFile);
         byte[] rustSc = Files.readAllBytes(asmScFile);
 
-        var javaAsm = Assembler.assemble(asmSrc.lines().toList());
-        assertTrue(javaAsm.success(), javaAsm.errors().toString());
-        assertArrayEquals(javaAsm.bytecode(), rustObj,
-                "Rust and Java assemblers must emit byte-for-byte identical SCBC binaries");
-
         ScProjectFile.ParsedProject parsedAsmSc = ScProjectFile.parseBytes(rustSc, null);
         assertTrue(parsedAsmSc.hasMetadata());
         assertEquals(3, parsedAsmSc.manifest().sections().size());
@@ -288,7 +295,7 @@ public class BinaryBytecodeTest {
         assertArrayEquals(rustObj, parsedAsmSc.bytecode());
         assertEquals(6, parsedAsmSc.getInstructionCount());
 
-        // 2. Full N2 compilation with Rust scc -> SCPK v3 (3 sections) & --no-metadata (2 sections) -> Java VirtualCpu execution
+        // Full N2 compilation with Rust scc -> SCPK v3 (3 sections) & --no-metadata (2 sections) -> Java VirtualCpu execution
         String n2Src = """
                 import <std>
 
@@ -343,19 +350,69 @@ public class BinaryBytecodeTest {
         assertTrue(strippedBytes.length < n2ScBytes.length);
 
         VirtualCpu rustCpu = new VirtualCpu();
-        rustCpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, parsedN2.bytecode(), false, 0);
+        rustCpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, parsedN2.bytecode(), false, 0);
         rustCpu.powerOn();
         rustCpu.tick(5000);
         assertEquals(VirtualCpu.State.HALTED, rustCpu.getState(), rustCpu.getErrorMessage());
         assertEquals(List.of("120", "rust-n2-ok", "[EXECUTION HALTED]"), rustCpu.getTerminalOutput());
+    }
 
-        // Compare against Java N2Compiler + Assembler
-        var javaN2 = N2Compiler.compile(n2Src);
-        assertTrue(javaN2.success(), javaN2.errors().toString());
-        var javaN2Asm = Assembler.assemble(javaN2.assembly());
-        assertTrue(javaN2Asm.success(), javaN2Asm.errors().toString());
-        assertArrayEquals(javaN2Asm.bytecode(), parsedN2.bytecode(),
-                "Rust N2 pipeline and Java N2 pipeline must produce identical SCBC binaries");
+    @Test
+    void encodesAndDecodesNewFramebufferInstructionsInRustAndJava(@TempDir Path tmp) throws Exception {
+        String asmSrc = """
+                FBCLIP 10, 20, 200, 150
+                FBSCROLL 0, 0, 960, 540, -4, 0
+                FBSCROLL 10, 20, 100, 80, 2, -1, 0xFF112233
+                FBCOPY_RECT 0, 0, 16, 16, 32, 32
+                FBCOPY 16, 16, 8, 8, 40, 40
+                FBLITX 10, 20, 32, 32, 1000, 16, 0, 0, 16, 16, 5
+                FBCLIP
+                HLT
+                """;
+        var asm = TestScc.assemble(asmSrc);
+        assertTrue(asm.success(), asm.errors().toString());
+
+        BinaryBytecode.ProgramImage image = BinaryBytecode.decodeScbc(asm.bytecode());
+        assertEquals(8, image.code().length);
+        assertEquals(BinaryBytecode.OP_FBCLIP, BinaryBytecode.extractOpcode(image.code()[0]));
+        assertEquals(4, BinaryBytecode.extractFlags(image.code()[0]));
+        assertEquals(BinaryBytecode.OP_FBSCROLL, BinaryBytecode.extractOpcode(image.code()[1]));
+        assertEquals(6, BinaryBytecode.extractFlags(image.code()[1]));
+        assertEquals(BinaryBytecode.OP_FBSCROLL, BinaryBytecode.extractOpcode(image.code()[2]));
+        assertEquals(7, BinaryBytecode.extractFlags(image.code()[2]));
+        assertEquals(BinaryBytecode.OP_FBCOPY_RECT, BinaryBytecode.extractOpcode(image.code()[3]));
+        assertEquals(6, BinaryBytecode.extractFlags(image.code()[3]));
+        assertEquals(BinaryBytecode.OP_FBCOPY_RECT, BinaryBytecode.extractOpcode(image.code()[4]));
+        assertEquals(BinaryBytecode.OP_FBLITX, BinaryBytecode.extractOpcode(image.code()[5]));
+        assertEquals(11, BinaryBytecode.extractFlags(image.code()[5]));
+        assertEquals(BinaryBytecode.OP_FBCLIP, BinaryBytecode.extractOpcode(image.code()[6]));
+        assertEquals(0, BinaryBytecode.extractFlags(image.code()[6]));
+
+        assertEquals(
+                Set.of("FBCLIP", "FBSCROLL", "FBCOPY_RECT", "FBLITX", "HLT"),
+                BinaryBytecode.getRequiredInstructions(asm.bytecode())
+        );
+
+        String n2Src = """
+                import <Glass>
+
+                func main()
+                    fb_mode(1)
+                    fb_clip(0, 0, 320, 180)
+                    fb_scroll(0, 0, 320, 180, -2, 0)
+                    fb_scroll_fill(0, 0, 320, 180, 2, 1, COLOR_BLUE)
+                    fb_copy(0, 0, 16, 16, 32, 32)
+                    fb_blit_ex(10, 10, 32, 32, 2000, 16, 0, 0, 16, 16, BLIT_FLIP_X | BLIT_OPAQUE)
+                    fb_blit_scaled(50, 10, 24, 24, 2000, 16, 16, BLIT_FLIP_Y)
+                    fb_reset_clip()
+                    fb_swap()
+                end
+                """;
+        var n2 = TestScc.compileN2(n2Src);
+        assertTrue(n2.success(), n2.errors().toString());
+        assertTrue(BinaryBytecode.getRequiredInstructions(n2.bytecode()).containsAll(
+                Set.of("FBMODE", "FBCLIP", "FBSCROLL", "FBCOPY_RECT", "FBLITX", "FBSWAP", "HLT")
+        ));
     }
 
     private static SocData deserializeSocViaReflection(CompoundTag tag) throws RuntimeException {

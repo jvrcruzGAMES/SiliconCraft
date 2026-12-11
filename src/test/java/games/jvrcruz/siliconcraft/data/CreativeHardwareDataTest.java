@@ -3,8 +3,8 @@ package games.jvrcruz.siliconcraft.data;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.JsonOps;
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
+import games.jvrcruz.siliconcraft.TestScc;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -36,10 +36,10 @@ class CreativeHardwareDataTest {
 
     @Test
     void markerResolvesNewRegistryEntriesWithoutUpdatingSavedHardware() {
-        List<String> futureRegistry = new ArrayList<>(InstructionValidator.ALL_INSTRUCTIONS);
+        List<String> futureRegistry = new ArrayList<>(InstructionSet.ALL_INSTRUCTIONS);
         futureRegistry.add("FUTURE_CPU_OPCODE");
         assertEquals(futureRegistry, HardwareInstructionSets.resolve(ChipData.CREATIVE.storedInstructions(), futureRegistry));
-        assertEquals(InstructionValidator.ALL_INSTRUCTIONS, ChipData.CREATIVE.instructions());
+        assertEquals(InstructionSet.ALL_INSTRUCTIONS, ChipData.CREATIVE.instructions());
         assertEquals(List.of("MOV"), HardwareInstructionSets.resolve(List.of("MOV"), futureRegistry));
     }
 
@@ -53,13 +53,13 @@ class CreativeHardwareDataTest {
         )) {
             assertTrue(chip.hasAllInstructions());
             assertEquals(HardwareInstructionSets.ALL_AVAILABLE, chip.storedInstructions());
-            assertEquals(InstructionValidator.ALL_INSTRUCTIONS, chip.instructions());
+            assertEquals(InstructionSet.ALL_INSTRUCTIONS, chip.instructions());
         }
     }
 
     @Test
     void socRetainsCreativeCpuAcrossPersistentAndNetworkCodecsAndExecutesNewerOpcodes() {
-        var program = Assembler.assemble(List.of("MOV A, 1000", "INAXIS B, 0, 0", "HLT"));
+        var program = TestScc.assemble(List.of("MOV A, 1000", "INAXIS B, 0, 0", "HLT"));
         assertTrue(program.success(), program.errors().toString());
         SocData assembled = new SocData(ChipData.CREATIVE.storedInstructions(), 1024, program.bytecode(), false, 0);
         for (SocData soc : List.of(
@@ -68,7 +68,7 @@ class CreativeHardwareDataTest {
         )) {
             assertTrue(soc.hasAllInstructions());
             assertEquals(HardwareInstructionSets.ALL_AVAILABLE, soc.storedInstructions());
-            assertEquals(InstructionValidator.ALL_INSTRUCTIONS, soc.instructions());
+            assertEquals(InstructionSet.ALL_INSTRUCTIONS, soc.instructions());
             for (boolean jit : new boolean[]{false, true}) {
                 VirtualCpu cpu = new VirtualCpu();
                 cpu.setJitEnabled(jit);

@@ -1,10 +1,8 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
-import games.jvrcruz.siliconcraft.compiler.n2.N2Compiler;
 import games.jvrcruz.siliconcraft.network.FramebufferCodec;
 import games.jvrcruz.siliconcraft.vm.DriveStorage;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import games.jvrcruz.siliconcraft.vm.network.NetworkPolicy.ListenOptions;
 import games.jvrcruz.siliconcraft.vm.network.NetworkPort;
@@ -23,7 +21,7 @@ class HardwareUpgradeTest {
     void highStorageAddressesAcrossTheSignedCapacityBoundary(@TempDir Path directory) {
         Path disk = directory.resolve("drive.bin");
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, List.of(
+        TestScc.configureCpu(cpu, InstructionSet.ALL_INSTRUCTIONS_SET, 256, List.of(
                 "SSIZE A, 1", "SWRITE 1, 2147483647, 173", "SREAD B, 1, 2147483647",
                 "SREAD C, 1, 2147483646", "SBLKR 10, 1, 2147483646, 4", "HLT"), false, 0);
         cpu.attachDrive(1, DriveStorage.onDisk(disk), 1L << 31);
@@ -70,7 +68,7 @@ class HardwareUpgradeTest {
 
     @Test
     void networkLibraryUsesAssemblyAndHonorsDisabledPort() {
-        var compile = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <Network>
 
                 func main()
@@ -87,14 +85,12 @@ class HardwareUpgradeTest {
                     network_respond(2, 200, 0, 0)
                 end
                 """);
-        assertTrue(compile.success(), compile.errors().toString());
-        var assembled = Assembler.assemble(compile.assembly());
-        assertTrue(assembled.success(), assembled.errors().toString());
-        assertTrue(assembled.requiredInstructions().containsAll(Set.of(
+        assertTrue(compiled.success(), compiled.errors().toString());
+        assertTrue(compiled.requiredInstructions().containsAll(Set.of(
                 "NHTTP", "NSTATUS", "NRESULT", "NHTTP3", "NWSOPEN", "NWSTEXT", "NTLS", "NOPEN", "NLISTEN", "NACCEPT", "NRESPOND")));
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, compiled.bytecode(), false, 0);
         cpu.powerOn();
         for (int i = 0; i < 1500 && cpu.getNetworkPort().status() == NetworkPort.IDLE; i++) cpu.step();
         assertEquals(NetworkPort.DISABLED, cpu.getNetworkPort().status());

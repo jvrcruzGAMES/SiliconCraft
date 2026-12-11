@@ -1,13 +1,10 @@
 package games.jvrcruz.siliconcraft;
 
-import games.jvrcruz.siliconcraft.compiler.Assembler;
-import games.jvrcruz.siliconcraft.compiler.InstructionValidator;
-import games.jvrcruz.siliconcraft.compiler.n2.N2Compiler;
+import games.jvrcruz.siliconcraft.vm.InstructionSet;
 import games.jvrcruz.siliconcraft.vm.PeripheralBus;
 import games.jvrcruz.siliconcraft.vm.VirtualCpu;
 import org.junit.jupiter.api.Test;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class PeripheralInstructionsTest {
     @Test
     void assemblyExchangesOneRequestAndSignedResultWithHost() {
-        var assembled = Assembler.assemble(List.of(
+        var assembled = TestScc.assemble(List.of(
                 "PCALL A, 3, 20, -42, 7",
                 "PINFO B, 0",
                 "PSTATUS C",
@@ -28,11 +25,11 @@ class PeripheralInstructionsTest {
                 "PWRAP A, 3",
                 "HLT"
         ));
-        assertTrue(assembled.success());
+        assertTrue(assembled.success(), assembled.errors().toString());
         assertTrue(assembled.requiredInstructions().containsAll(Set.of("PCALL", "PINFO", "PSTATUS", "PRESULT", "PWRAP")));
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 256, assembled.bytecode(), false, 0);
         cpu.powerOn();
         cpu.tick(3);
         PeripheralBus bus = cpu.getPeripheralBus();
@@ -64,7 +61,7 @@ class PeripheralInstructionsTest {
 
     @Test
     void deviceKitLowersPeripheralOperationsToAssembly() {
-        var result = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <DeviceKit>
 
                 func main()
@@ -85,13 +82,11 @@ class PeripheralInstructionsTest {
                     peripheral_result()
                 end
                 """);
-        assertTrue(result.success(), result.errors().toString());
-        var assembled = Assembler.assemble(result.assembly());
-        assertTrue(assembled.success());
-        assertTrue(assembled.requiredInstructions().containsAll(Set.of("PCALL", "PINFO", "PSTATUS", "PRESULT", "PWRAP")));
+        assertTrue(compiled.success(), compiled.errors().toString());
+        assertTrue(compiled.requiredInstructions().containsAll(Set.of("PCALL", "PINFO", "PSTATUS", "PRESULT", "PWRAP")));
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, compiled.bytecode(), false, 0);
         cpu.powerOn();
         List<PeripheralBus.Request> requests = new ArrayList<>();
         PeripheralBus bus = cpu.getPeripheralBus();
@@ -118,7 +113,7 @@ class PeripheralInstructionsTest {
 
     @Test
     void deviceKitCopiesStringArgumentBeforeTheHostReadsIt() {
-        var compiled = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <DeviceKit>
 
                 func main()
@@ -127,11 +122,10 @@ class PeripheralInstructionsTest {
                 end
                 """);
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.requiredInstructions().contains("PCALLS"));
+        assertTrue(compiled.requiredInstructions().contains("PCALLS"));
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, compiled.bytecode(), false, 0);
         cpu.powerOn();
         PeripheralBus bus = cpu.getPeripheralBus();
         for (int i = 0; i < 1500 && bus.pendingRequest() == null; i++) cpu.step();
@@ -148,7 +142,7 @@ class PeripheralInstructionsTest {
 
     @Test
     void deviceKitCompilesSerialDiscoveryToPscan() {
-        var compiled = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <DeviceKit>
 
                 func main()
@@ -156,11 +150,10 @@ class PeripheralInstructionsTest {
                 end
                 """);
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.requiredInstructions().contains("PSCAN"));
+        assertTrue(compiled.requiredInstructions().contains("PSCAN"));
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, compiled.bytecode(), false, 0);
         cpu.powerOn();
         PeripheralBus bus = cpu.getPeripheralBus();
         for (int i = 0; i < 1500 && bus.pendingRequest() == null; i++) cpu.step();
@@ -173,7 +166,7 @@ class PeripheralInstructionsTest {
 
     @Test
     void noteBlockPlaybackToolsSubmitNoteAndOneShotInstrument() {
-        var compiled = N2Compiler.compile("""
+        var compiled = TestScc.compileN2("""
                 import <DeviceKit>
 
                 func main()
@@ -183,11 +176,10 @@ class PeripheralInstructionsTest {
                 end
                 """);
         assertTrue(compiled.success(), compiled.errors().toString());
-        var assembled = Assembler.assemble(compiled.assembly());
-        assertTrue(assembled.requiredInstructions().containsAll(Set.of("PCALL", "PCALLS")));
+        assertTrue(compiled.requiredInstructions().containsAll(Set.of("PCALL", "PCALLS")));
 
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, compiled.bytecode(), false, 0);
         cpu.powerOn();
         PeripheralBus bus = cpu.getPeripheralBus();
         List<PeripheralBus.Request> requests = new ArrayList<>();
@@ -213,11 +205,11 @@ class PeripheralInstructionsTest {
 
     @Test
     void assemblyTextResultReservesTerminatorAndConsumesMailbox() {
-        var assembled = Assembler.assemble(List.of("PCALL A, 2, 0x420, 0, 0", "PLEN B", "PRESULTS C, 10, 3",
+        var assembled = TestScc.assemble(List.of("PCALL A, 2, 0x420, 0, 0", "PLEN B", "PRESULTS C, 10, 3",
                 "PLEN D", "HLT"));
-        assertTrue(assembled.success());
+        assertTrue(assembled.success(), assembled.errors().toString());
         VirtualCpu cpu = new VirtualCpu();
-        cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 256, assembled.bytecode(), false, 0);
+        cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 256, assembled.bytecode(), false, 0);
         cpu.powerOn();
         cpu.step();
         PeripheralBus bus = cpu.getPeripheralBus();
@@ -237,16 +229,14 @@ class PeripheralInstructionsTest {
     @Test
     void documentedPeripheralExamplesReadTextFromHost() throws Exception {
         Path docsDir = DocumentationChapterExamplesTest.latestDocsDir();
-        var assemblyExample = Assembler.assemble(Files.readAllLines(docsDir.resolve("assembly/examples/environment-detector.asm")));
-        assertTrue(assemblyExample.success());
-        var n2Example = N2Compiler.compile(Files.readString(docsDir.resolve("n-language/n2/examples/environment-detector.n2")));
-        assertTrue(n2Example.success(), n2Example.errors().toString());
-        var compiledExample = Assembler.assemble(n2Example.assembly());
-        assertTrue(compiledExample.success());
+        var assemblyExample = TestScc.assembleFile(docsDir.resolve("assembly/examples/environment-detector.asm"));
+        assertTrue(assemblyExample.success(), assemblyExample.errors().toString());
+        var compiledExample = TestScc.compileN2File(docsDir.resolve("n-language/n2/examples/environment-detector.n2"));
+        assertTrue(compiledExample.success(), compiledExample.errors().toString());
         for (var program : List.of(assemblyExample, compiledExample)) {
             assertTrue(program.requiredInstructions().containsAll(Set.of("PCALL", "PLEN", "PRESULTS", "PWRAP")));
             VirtualCpu cpu = new VirtualCpu();
-            cpu.configure(InstructionValidator.ALL_INSTRUCTIONS_SET, 65536, program.bytecode(), false, 0);
+            cpu.configure(InstructionSet.ALL_INSTRUCTIONS_SET, 65536, program.bytecode(), false, 0);
             cpu.powerOn();
             PeripheralBus bus = cpu.getPeripheralBus();
             List<Integer> methods = new ArrayList<>();
@@ -279,7 +269,7 @@ class PeripheralInstructionsTest {
 
     @Test
     void deviceKitReportsIncorrectPeripheralArity() {
-        var result = N2Compiler.compile("""
+        var result = TestScc.compileN2("""
                 import <DeviceKit>
 
                 func main()

@@ -120,7 +120,14 @@ public final class BinaryBytecode {
     public static final int OP_PLEN = 99;
     public static final int OP_PRESULTS = 100;
     public static final int OP_INAXIS = 101;
-    public static final int MAX_OPCODE_ID = 101;
+    public static final int OP_FBSCROLL = 102;
+    public static final int OP_FBCOPY_RECT = 103;
+    public static final int OP_FBCLIP = 104;
+    public static final int OP_FBLITX = 105;
+    public static final int OP_RSIZE = 106;
+    public static final int OP_RREAD = 107;
+    public static final int OP_RBLKR = 108;
+    public static final int MAX_OPCODE_ID = 108;
 
     // 64-bit instruction formats
     public static final int FMT_0 = 0; // Inline <=2 ops, <=1 imm32 + aux
@@ -251,11 +258,19 @@ public final class BinaryBytecode {
         register("PLEN", OP_PLEN);
         register("PRESULTS", OP_PRESULTS);
         register("INAXIS", OP_INAXIS);
+        register("FBSCROLL", OP_FBSCROLL);
+        register("FBCOPY_RECT", OP_FBCOPY_RECT);
+        register("FBCLIP", OP_FBCLIP);
+        register("FBLITX", OP_FBLITX);
+        register("RSIZE", OP_RSIZE);
+        register("RREAD", OP_RREAD);
+        register("RBLKR", OP_RBLKR);
 
         // Aliases
         OPCODE_MAP.put("SETTIMER", OP_TIMER);
         OPCODE_MAP.put("SBOOT", OP_SEXEC);
         OPCODE_MAP.put("JNE", OP_JNZ);
+        OPCODE_MAP.put("FBCOPY", OP_FBCOPY_RECT);
     }
 
     private static void register(String name, int id) {

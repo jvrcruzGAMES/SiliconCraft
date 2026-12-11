@@ -40,6 +40,11 @@ public class StorageItem extends Item {
             if (instrCount > 3) {
                 tooltip.add(Component.literal("  ...").withStyle(ChatFormatting.DARK_GRAY));
             }
+            if (romData.hasRomfs()) {
+                int files = games.jvrcruz.siliconcraft.data.ScPackageFile.inspectRomfs(romData.romfs()).fileCount();
+                tooltip.add(Component.literal("RomFS: " + files + " files (" + romData.romfs().length + " B)")
+                        .withStyle(ChatFormatting.AQUA));
+            }
         }
         super.appendHoverText(stack, context, tooltip, flag);
     }

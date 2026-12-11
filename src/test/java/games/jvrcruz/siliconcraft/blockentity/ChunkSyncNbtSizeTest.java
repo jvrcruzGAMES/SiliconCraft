@@ -133,4 +133,40 @@ public class ChunkSyncNbtSizeTest {
         assertEquals("entry-40", bounded.getString(0));
         assertEquals("entry-99", bounded.getString(59));
     }
+
+    @Test
+    void testComputerUpdateTagOmitsMassiveSocRomfs() throws Exception {
+        byte[] hugeRomfs = new byte[3 * 1024 * 1024];
+        hugeRomfs[0] = 'R';
+        hugeRomfs[1] = 'M';
+        hugeRomfs[2] = 'F';
+        hugeRomfs[3] = 'S';
+
+        SocData socData = new SocData(
+                List.of("MOV", "RSIZE", "RREAD", "RBLKR", "HLT"),
+                1024 * 1024,
+                new byte[0],
+                false,
+                0,
+                hugeRomfs
+        );
+
+        CompoundTag fullTag = ComputerBlockEntity.serializeSocTag(socData, true);
+        assertArrayEquals(hugeRomfs, ComputerBlockEntity.deserializeSocTag(fullTag).romfs());
+
+        CompoundTag updateTag = ComputerBlockEntity.buildUpdateTag(
+                new CompoundTag(), 1, 1, "", socData, List.of("ready")
+        );
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (DataOutputStream dos = new DataOutputStream(baos)) {
+            NbtIo.write(updateTag, dos);
+        }
+        assertTrue(baos.size() < 65_536, "Update tag exceeded 64 KB: " + baos.size());
+
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+        buf.writeNbt(updateTag);
+        CompoundTag decoded = (CompoundTag) buf.readNbt(NbtAccounter.create(VANILLA_CHUNK_NBT_LIMIT));
+        assertNotNull(decoded);
+        assertEquals(0, ComputerBlockEntity.deserializeSocTag(decoded.getCompound("SocData")).romfs().length);
+    }
 }
